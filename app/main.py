@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import logging
+import posixpath
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -109,6 +111,16 @@ def _safe_jsonld_filter(value: Any) -> Markup:
     return Markup(escaped)
 
 
+def _hash_static_files() -> dict[str, str]:
+    """Map each file under STATIC_DIR (relative POSIX path) to its 10-char SHA-256 prefix."""
+    root = STATIC_DIR.resolve()
+    return {
+        path.relative_to(STATIC_DIR).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()[:10]
+        for path in sorted(STATIC_DIR.rglob("*"))
+        if path.is_file() and path.resolve().is_relative_to(root)
+    }
+
+
 def _build_templates() -> Jinja2Templates:
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(str(TEMPLATES_DIR)),
@@ -121,6 +133,15 @@ def _build_templates() -> Jinja2Templates:
         lstrip_blocks=True,
     )
     env.filters["safe_jsonld"] = _safe_jsonld_filter
+    static_hashes = _hash_static_files()
+
+    def static_url(path: str) -> str:
+        # Normalizing against "/" collapses ".." so the URL cannot climb out of /static/.
+        clean = posixpath.normpath("/" + path.lstrip("/")).lstrip("/")
+        digest = static_hashes.get(clean)
+        return f"/static/{clean}?v={digest}" if digest else f"/static/{clean}"
+
+    env.globals["static_url"] = static_url
     return Jinja2Templates(env=env)
 
 
@@ -336,6 +357,12 @@ def create_app(
             response.headers["Content-Security-Policy"] = XML_CSP
         else:
             response.headers["Content-Security-Policy"] = STRICT_CSP
+        if request.url.path.startswith("/static/") and response.status_code == 200:
+            # Versioned URLs and font files can be cached forever; bare URLs must revalidate soon.
+            if request.query_params.get("v") or request.url.path.startswith("/static/fonts/"):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            else:
+                response.headers["Cache-Control"] = "public, max-age=300"
         return response
 
     def _enforce_rate_limit(request: Request, bucket: str, rpm: int) -> None:

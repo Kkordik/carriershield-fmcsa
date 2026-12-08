@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 import shutil
 import subprocess
 import time
@@ -269,7 +271,7 @@ def test_default_ip_salt_logs_warning_without_printing_it(caplog: pytest.LogCapt
 def test_favicon_and_docs_do_not_trigger_console_errors() -> None:
     client, _ = _build_test_client()
     with client:
-        assert 'href="/static/favicon.svg"' in client.get("/").text
+        assert re.search(r'href="/static/favicon\.svg\?v=[0-9a-f]{10}"', client.get("/").text)
         assert client.get("/static/favicon.svg").status_code == 200
         assert client.get("/favicon.ico").status_code == 200
         assert '"validatorUrl": null' in client.get("/docs").text
@@ -277,6 +279,30 @@ def test_favicon_and_docs_do_not_trigger_console_errors() -> None:
         assert "worker-src 'self' blob:" in csp and "https://fonts.googleapis.com" in csp
         xml_csp = client.get("/sitemap.xml").headers["Content-Security-Policy"]
         assert "default-src 'none'" in xml_csp and "script-src" not in xml_csp
+
+
+def test_static_asset_cache_busting_and_cache_control() -> None:
+    immutable = "public, max-age=31536000, immutable"
+    client, _ = _build_test_client()
+    with client:
+        html = client.get("/").text
+        hashes = {}
+        for name in ("styles.css", "app.js", "favicon.svg"):
+            content = (ROOT / "app" / "static" / name).read_bytes()
+            hashes[name] = hashlib.sha256(content).hexdigest()[:10]
+            assert f'"/static/{name}?v={hashes[name]}"' in html
+
+        versioned = client.get(f"/static/styles.css?v={hashes['styles.css']}")
+        assert versioned.status_code == 200
+        assert versioned.headers["Cache-Control"] == immutable
+
+        bare = client.get("/static/styles.css")
+        assert bare.status_code == 200
+        assert bare.headers["Cache-Control"] == "public, max-age=300"
+
+        font = client.get("/static/fonts/ibm-plex-sans-latin-400-normal.woff2")
+        assert font.status_code == 200
+        assert "immutable" in font.headers["Cache-Control"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required to run app.js")
