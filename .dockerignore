@@ -1,0 +1,12 @@
+.git
+.gitignore
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.env
+data
+tests
+README.md
+docker-compose.yml
+requirements-dev.txt

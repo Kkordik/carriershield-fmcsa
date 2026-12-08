@@ -1,0 +1,238 @@
+{% extends "base.html" %}
+
+{% block title %}CarrierShield by VelaGrid — Instant USDOT / FMCSA Double-Brokering Risk Check{% endblock %}
+{% block description %}Screen any U.S. trucking carrier by USDOT number or company name against 2.2M+ live FMCSA records. Transparent double-brokering risk score, batch CSV screener, and modern REST API at $49/mo.{% endblock %}
+
+{% block content %}
+<section class="hero">
+  <div class="container">
+    <div class="hero-badge">Live US DOT / FMCSA Open Data · 2.24M+ Registered Carriers</div>
+    <h1>Screen U.S. Carriers for Double-Brokering &amp; Compliance Risk in Seconds.</h1>
+    <p class="hero-lead">
+      Instant USDOT authority verification, transparent deterministic risk scoring (0–100), batch CSV screening, and a modern REST API — built for freight brokers and shippers who want Carrier411-grade signals without $249/mo legacy lock-in.
+    </p>
+
+    <form action="/search" method="get" class="search-form" role="search" aria-label="Search FMCSA carriers">
+      <input
+        type="text"
+        name="q"
+        class="search-input"
+        placeholder="Enter USDOT # (e.g. 264184) or Carrier Legal Name..."
+        required
+        minlength="2"
+        maxlength="80"
+        autocomplete="off"
+        aria-label="USDOT number or carrier name"
+      >
+      <select name="state" class="search-state" aria-label="Optional state filter">
+        <option value="">All States</option>
+        {% for st in us_states %}
+        <option value="{{ st }}">{{ st }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-primary">Check Carrier</button>
+    </form>
+
+    <div class="examples-wrap">
+      <div class="examples-label">Try 3 Live USDOT Examples</div>
+      <div class="examples-grid">
+        <a href="/carrier/264184" class="example-card">
+          <div class="example-top">
+            <span class="example-dot">USDOT 264184</span>
+            <span class="badge badge-low">Live Record</span>
+          </div>
+          <div class="example-name">Schneider National Carriers Inc</div>
+          <div class="example-meta">Active · WI · 9,800+ Power Units · Record 1985</div>
+        </a>
+
+        <a href="/carrier/239039" class="example-card">
+          <div class="example-top">
+            <span class="example-dot">USDOT 239039</span>
+            <span class="badge badge-low">Live Record</span>
+          </div>
+          <div class="example-name">FedEx Freight Inc</div>
+          <div class="example-meta">Active · AR · 17,600+ Power Units · Record 1983</div>
+        </a>
+
+        <a href="/carrier/80806" class="example-card">
+          <div class="example-top">
+            <span class="example-dot">USDOT 80806</span>
+            <span class="badge badge-low">Live Record</span>
+          </div>
+          <div class="example-name">J B Hunt Transport Inc</div>
+          <div class="example-meta">Active · AR · 25,200+ Power Units · Record 1974</div>
+        </a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="section-header">
+      <h2>Transparent Double-Brokering &amp; Compliance Signals</h2>
+      <p>Every score from 0 to 100 is backed by auditable FMCSA registration rules — zero black-box guesswork.</p>
+    </div>
+
+    <div class="grid-3">
+      <div class="card">
+        <span class="badge badge-critical mb-12">+45 pts · Critical</span>
+        <h3>Operating Authority Status</h3>
+        <p class="muted small">Immediately flags Inactive (<span class="mono">I</span>) or Out-of-Service (<span class="mono">O</span>) USDOT records before freight leaves your dock.</p>
+      </div>
+      <div class="card">
+        <span class="badge badge-high mb-12">+25 pts · High</span>
+        <h3>FMCSA Record Age &amp; Zero-Truck Fleets</h3>
+        <p class="muted small">Detects sub-90-day FMCSA census records (new/reactivated), active registrations reporting 0 power units, and abnormal driver-to-truck ratios (&gt;4x).</p>
+      </div>
+      <div class="card">
+        <span class="badge badge-moderate mb-12">+8 to +18 pts</span>
+        <h3>MCS-150, Webmail &amp; Address Hygiene</h3>
+        <p class="muted small">Checks overdue biennial MCS-150 filings (&gt;24 months), consumer webmail domains, PO Box street addresses, and missing phones.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section section-tight">
+  <div class="container">
+    <div class="grid-2">
+      <div class="card">
+        <div class="section-header">
+          <h2>CarrierShield vs. Carrier411</h2>
+          <p>Modern freight compliance tooling without $2,000–$3,000/yr legacy contracts.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="compare-highlight">CarrierShield Pro</th>
+                <th>Carrier411</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Monthly Pricing</td>
+                <td class="compare-highlight"><span class="price-callout">$49/mo</span></td>
+                <td><span class="price-old">$149–$249/mo</span></td>
+              </tr>
+              <tr>
+                <td>Instant Single USDOT Lookup</td>
+                <td class="compare-highlight">Free &amp; Instant</td>
+                <td>Paid Seat Required</td>
+              </tr>
+              <tr>
+                <td>Explainable Risk Score (0–100)</td>
+                <td class="compare-highlight">Deterministic Breakdown</td>
+                <td>Opaque FreightGuard</td>
+              </tr>
+              <tr>
+                <td>Batch Screener + CSV Export</td>
+                <td class="compare-highlight">Up to 20 Free / 500 Pro</td>
+                <td>Legacy Portal</td>
+              </tr>
+              <tr>
+                <td>Modern JSON REST API &amp; OpenAPI</td>
+                <td class="compare-highlight">Included (<a href="/docs">/docs</a>)</td>
+                <td>Enterprise Add-On</td>
+              </tr>
+              <tr>
+                <td>Annual Contract Lock-In</td>
+                <td class="compare-highlight">None (Cancel Anytime)</td>
+                <td>Strict Terms</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card card-dark">
+        <span class="badge badge-low mb-12">Built for Brokerages &amp; TMS Pipelines</span>
+        <h2>Batch Screener &amp; REST API</h2>
+        <p>
+          Screen an entire carrier onboarding queue in one click or plug our JSON API directly into your TMS, Slack bot, or dispatch workflow.
+        </p>
+
+        <pre class="code-block mt-16">curl -s {{ public_base_url }}/api/v1/carrier/264184 | jq '.risk'</pre>
+
+        <div class="action-row mt-16">
+          <a href="/batch" class="btn btn-primary">Open Batch Screener (Up to 20 DOTs)</a>
+          <a href="/docs" class="btn btn-dark">Explore OpenAPI /docs</a>
+        </div>
+
+        <div class="grid-2 mt-24">
+          <div class="card">
+            <div class="metric-label">Response Format</div>
+            <div class="metric-value mono">JSON / CSV / SSR</div>
+          </div>
+          <div class="card">
+            <div class="metric-label">Cache Freshness</div>
+            <div class="metric-value mono">12h FMCSA Sync</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="pro-access">
+  <div class="container">
+    <div class="card">
+      <div class="grid-2">
+        <div>
+          <span class="badge badge-low mb-12">Pro API &amp; Watchlist Alerts · $49/mo</span>
+          <h2>Request CarrierShield Pro Early Access</h2>
+          <p class="muted">
+            Unlock high-throughput REST API keys, automated carrier status &amp; authority-revocation watchlist alerts, 500-row batch CSV screening, and TMS webhooks.
+          </p>
+          {% if pro_checkout_url %}
+          <div class="mt-16">
+            <a href="{{ pro_checkout_url }}" class="btn btn-primary" rel="noopener noreferrer">Upgrade Directly to Pro ($49/mo)</a>
+          </div>
+          {% endif %}
+        </div>
+
+        <form class="form-stack" data-lead-form action="/api/v1/leads" method="post">
+          <div data-lead-status class="alert hidden" role="status" aria-live="polite"></div>
+          <input type="hidden" name="source" value="homepage_pro_access">
+          <div class="hp-field" aria-hidden="true">
+            <label for="hp-web">Website</label>
+            <input type="text" id="hp-web" name="website" tabindex="-1" autocomplete="off">
+          </div>
+
+          <div class="field">
+            <label for="lead-email">Work Email *</label>
+            <input id="lead-email" name="email" type="email" class="input" required placeholder="dispatch@yourbrokerage.com">
+          </div>
+
+          <div class="form-row">
+            <div class="field">
+              <label for="lead-company">Brokerage / Company</label>
+              <input id="lead-company" name="company" type="text" class="input" maxlength="120" placeholder="Apex Freight Brokerage LLC">
+            </div>
+            <div class="field">
+              <label for="lead-volume">Monthly Carrier Checks</label>
+              <select id="lead-volume" name="fleet_volume" class="select">
+                <option value="">Select volume...</option>
+                <option value="1-100 / mo">1 – 100 checks / mo</option>
+                <option value="100-1,000 / mo">100 – 1,000 checks / mo</option>
+                <option value="1,000-10,000 / mo">1,000 – 10,000 checks / mo</option>
+                <option value="10,000+ / mo (API)">10,000+ checks / mo (API)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <button type="submit" class="btn btn-primary">Request Pro API &amp; Watchlist Access</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="disclaimer-box mt-24">
+      <strong>Verification Disclaimer:</strong> {{ disclaimer }}
+    </div>
+  </div>
+</section>
+{% endblock %}

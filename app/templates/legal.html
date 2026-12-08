@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}{{ page_title }} | CarrierShield by VelaGrid{% endblock %}
+{% block description %}{{ page_description }}{% endblock %}
+
+{% block content %}
+<section class="carrier-hero">
+  <div class="container">
+    <div class="hero-badge">VelaGrid Labs · Legal &amp; Compliance</div>
+    <h1 class="carrier-title">{{ page_title }}</h1>
+    <p class="hero-lead">Effective Date: {{ effective_date }}</p>
+  </div>
+</section>
+
+<section class="section section-tight">
+  <div class="container">
+    <div class="card">
+      {% if page_kind == "privacy" %}
+      <h2>1. Public FMCSA Data</h2>
+      <p>CarrierShield by VelaGrid Labs displays public U.S. Department of Transportation (US DOT) and Federal Motor Carrier Safety Administration (FMCSA) motor carrier census records sourced from <span class="mono">data.transportation.gov</span> (dataset <span class="mono">az4n-8mr2</span>). We cache public carrier records locally for up to 12 hours to ensure fast verification and protect upstream public infrastructure.</p>
+
+      <h2>2. Information You Voluntarily Provide</h2>
+      <p>When you submit a Pro API Early Access or Carrier Watchlist request, we store your work email address, optional company name, estimated screening volume, and optional USDOT number solely to respond to your request and provision service access.</p>
+
+      <h2>3. Abuse Prevention &amp; Privacy-First Logging</h2>
+      <p>We do not use third-party advertising trackers or behavioral ad cookies. For rate limiting and anti-spam protection on lead submissions, client IP addresses are transformed with a salted SHA-256 cryptographic hash rather than stored in raw plaintext.</p>
+
+      <h2>4. Data Retention &amp; Deletion Requests</h2>
+      <p>You may request export or deletion of any B2B contact record submitted to VelaGrid Labs at any time by opening a privacy request at <a href="https://github.com/Kkordik/carriershield-fmcsa/issues" rel="noopener noreferrer">github.com/Kkordik/carriershield-fmcsa/issues</a> or via your VelaGrid onboarding thread.</p>
+      {% else %}
+      <h2>1. Informational Verification Aid Only</h2>
+      <p>CarrierShield by VelaGrid Labs provides automated summaries and deterministic risk scores calculated strictly from public U.S. DOT / FMCSA registration data. All outputs are provided “as is” as a preliminary screening aid and do <strong>not</strong> constitute legal advice, a credit report, an FMCSA official safety determination, insurance verification, or an accusation of fraud or double-brokering.</p>
+
+      <h2>2. Independent Verification Responsibility</h2>
+      <p>Freight brokers, shippers, and logistics providers remain solely responsible for independently verifying active MC/DOT operating authority, BOC-3 process agents, valid Certificates of Insurance (COI) directly with the producer/insurer, and carrier identity prior to tendering any shipment.</p>
+
+      <h2>3. Acceptable Use &amp; Rate Limits</h2>
+      <p>Free web lookups, batch screening (up to 20 USDOTs per request), and public REST API endpoints are subject to fair-use rate limits. Automated bulk scraping, circumvention of rate limits, or attempts to inject malicious queries into our API are strictly prohibited.</p>
+
+      <h2>4. Limitation of Liability</h2>
+      <p>To the maximum extent permitted by applicable law, VelaGrid Labs disclaims all express or implied warranties regarding accuracy, completeness, or uninterrupted availability of third-party federal government data feeds, and shall not be liable for indirect, incidental, or consequential cargo or brokerage losses.</p>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,22 @@
+services:
+  carriershield:
+    build: .
+    container_name: carriershield
+    ports:
+      - "127.0.0.1:3300:8000"
+    volumes:
+      - ./data:/app/data
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_PATH: /app/data/carriershield.db
+    restart: unless-stopped
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true

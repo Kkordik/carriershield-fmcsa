@@ -1,0 +1,72 @@
+# CarrierShield by VelaGrid
+
+Instant U.S. DOT / FMCSA motor carrier verification, deterministic **Double-Brokering & Compliance Risk Scoring (0–100)**, batch USDOT screening with CSV export, programmatic SEO carrier pages, and a FastAPI REST API.
+
+Powered by live public U.S. DOT / FMCSA Socrata Open Data (`https://data.transportation.gov/resource/az4n-8mr2.json`, 2.24M+ registered carriers) with local SQLite WAL caching (12-hour TTL).
+
+## Features
+
+- **SSR B2B Web UI (`/`)**: Instant USDOT or carrier name search, 3 live USDOT examples, Carrier411 price/capability comparison (`$49/mo` vs `$149–$249/mo`), and Pro API / Watchlist lead capture.
+- **Programmatic SEO Carrier Pages (`/carrier/{dot_number}`)**: Dynamic `<title>`, meta description, canonical URL, `Organization` JSON-LD, deterministic Risk Score breakdown, complete FMCSA authority/fleet/cargo profile, Export JSON, and Pro Watchlist signup.
+- **Batch USDOT Screener (`/batch`)**: Paste up to 20 USDOT numbers for one-shot batch FMCSA screening and RFC-4180 CSV export (with spreadsheet formula-injection neutralization).
+- **Production REST API (`/docs`)**:
+  - `GET /api/v1/health` — Database and Socrata configuration health (never exposes secrets)
+  - `GET /api/v1/carrier/{dot_number}` — Single carrier profile + risk breakdown
+  - `GET /api/v1/search?q=...&state=...&limit=20` — Hardened carrier search
+  - `POST /api/v1/batch` — Up to 20 USDOT numbers per request
+  - `POST /api/v1/leads` — Rate-limited Pro API & Watchlist lead capture (supports optional `PRO_CHECKOUT_URL`)
+- **SEO & AI Discovery**: `/robots.txt`, dynamic `/sitemap.xml` (populated from cached/viewed carriers), and `/llms.txt`.
+- **Security Hardening**: Strict SoQL input whitelisting & escaping, Jinja2 `autoescape=True`, safe JSON-LD serialization, strict CSP (`script-src 'self'`), security headers, token-bucket rate limiting, salted IP hashing, and non-root Docker runtime.
+
+## Risk Engine Rules (Deterministic 0–100)
+
+| Rule Code | Condition | Points | Severity |
+|---|---|---:|---|
+| `INACTIVE_STATUS` | `status_code != 'A'` | +45 | Critical |
+| `NEW_AUTHORITY_90D` | `add_date` < 90 days ago | +25 | High |
+| `YOUNG_AUTHORITY_180D` | `add_date` 90–179 days ago | +12 | Moderate |
+| `UNSATISFACTORY_SAFETY_RATING` | `safety_rating == 'U'` (also withholds positive credits) | +45 | Critical |
+| `DOCKET_AUTHORITY_INACTIVE` | Active USDOT & every MC/MX/FF docket Inactive | 0 | Info |
+| `ESTABLISHED_AUTHORITY` | Active & `add_date` > 3 years ago | -8 | Positive |
+| `ZERO_POWER_UNITS` | Active & `power_units == 0` | +25 | High |
+| `DRIVER_UNIT_ANOMALY` | `power_units > 0` & `total_drivers > power_units * 4` | +15 | High |
+| `LARGE_STABLE_FLEET` | Active & `power_units >= 10` (no anomaly) | -6 | Positive |
+| `OVERDUE_MCS150` | `mcs150_date` > 24 months ago | +18 | High |
+| `MISSING_MCS150` | `mcs150_date` missing | +12 | Moderate |
+| `FREE_WEBMAIL_DOMAIN` | Commercial contact uses personal webmail (`gmail.com`, `yahoo.com`, `hotmail.com`, `outlook.com`, `aol.com`, etc.) | +8 | Moderate |
+| `ADDRESS_OR_PHONE_GAP` | PO Box, missing/undeliverable physical address, or no phone | +10 | Moderate |
+
+Scores are clamped to `0–100`: `LOW` (0–24), `MODERATE` (25–44), `HIGH` (45–69), `CRITICAL` (70–100).
+
+## Local Development
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements-dev.txt
+cp .env.example .env
+# Optional: set SOCRATA_APP_TOKEN in .env
+.venv/bin/uvicorn app.main:app --reload --port 8000
+```
+
+## Running Tests
+
+```bash
+.venv/bin/pytest -v
+```
+
+## Docker Deployment (Behind Caddy)
+
+```bash
+cp .env.example .env
+# Configure SOCRATA_APP_TOKEN, PUBLIC_BASE_URL=https://deckme.io, IP_HASH_SALT
+mkdir -p data && chown 10001:10001 data
+docker compose up -d --build
+```
+
+Container listens on `8000` and maps to `127.0.0.1:3300` on the host for reverse proxying via Caddy:
+
+```caddyfile
+deckme.io {
+    reverse_proxy 127.0.0.1:3300
+}
+```

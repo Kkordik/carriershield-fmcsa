@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+
+{% block title %}Carrier Search: {{ query or "USDOT Directory" }} | CarrierShield{% endblock %}
+{% block description %}Search U.S. DOT / FMCSA registered trucking carriers by legal name, DBA, state, or USDOT number with instant double-brokering risk scores.{% endblock %}
+
+{% block content %}
+<section class="carrier-hero">
+  <div class="container">
+    <h1 class="carrier-title">FMCSA Carrier Search</h1>
+    <form action="/search" method="get" class="search-form mt-16" role="search">
+      <input
+        type="text"
+        name="q"
+        class="search-input"
+        value="{{ query or '' }}"
+        placeholder="USDOT # or Carrier Legal Name..."
+        required
+        minlength="2"
+        maxlength="80"
+        autocomplete="off"
+      >
+      <select name="state" class="search-state" aria-label="State filter">
+        <option value="">All States</option>
+        {% for st in us_states %}
+        <option value="{{ st }}" {% if state == st %}selected{% endif %}>{{ st }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-primary">Search</button>
+    </form>
+  </div>
+</section>
+
+<section class="section section-tight">
+  <div class="container">
+    {% if error_message %}
+    <div class="alert alert-error">{{ error_message }}</div>
+    {% endif %}
+
+    {% if search_response %}
+    <div class="card mb-16">
+      <div class="section-header">
+        <h2>{{ search_response.count }} Carrier{{ "" if search_response.count == 1 else "s" }} Matching “{{ search_response.query }}”{% if search_response.state %} in {{ search_response.state }}{% endif %}</h2>
+        <p class="small">Select any USDOT number for the complete FMCSA safety, authority, and double-brokering risk breakdown.</p>
+      </div>
+
+      {% if search_response.results %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>USDOT</th>
+              <th>Legal Name / DBA</th>
+              <th>Status</th>
+              <th>Location</th>
+              <th>Units / Drivers</th>
+              <th>Risk Score</th>
+              <th>Risk Level</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in search_response.results %}
+            <tr>
+              <td class="mono"><a href="/carrier/{{ row.dot_number }}">{{ row.dot_number }}</a></td>
+              <td>
+                <a href="/carrier/{{ row.dot_number }}"><strong>{{ row.legal_name }}</strong></a>
+                {% if row.dba_name %}
+                <div class="muted small">DBA: {{ row.dba_name }}</div>
+                {% endif %}
+              </td>
+              <td>
+                <span class="badge {% if row.status_code == 'A' %}badge-active{% else %}badge-inactive{% endif %}">
+                  {{ row.status_label }}
+                </span>
+              </td>
+              <td>{{ row.phy_city or "—" }}{% if row.phy_state %}, {{ row.phy_state }}{% endif %}</td>
+              <td class="mono">{{ "{:,}".format(row.power_units) }} / {{ "{:,}".format(row.total_drivers) }}</td>
+              <td class="mono"><strong>{{ row.risk_score }}/100</strong></td>
+              <td><span class="badge badge-{{ row.risk_level | lower }}">{{ row.risk_level }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="alert alert-warn">No carriers matched that query. Try searching by exact USDOT number or shortening the company name prefix.</div>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="disclaimer-box">
+      <strong>Verification Disclaimer:</strong> {{ disclaimer }}
+    </div>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+
+{% block title %}Batch USDOT Carrier Screener (Up to 20 DOTs + CSV Export) | CarrierShield{% endblock %}
+{% block description %}Paste up to 20 USDOT numbers for instant FMCSA compliance and double-brokering risk screening with one-click CSV export.{% endblock %}
+
+{% block content %}
+<section class="carrier-hero">
+  <div class="container">
+    <div class="hero-badge">Batch USDOT Screener · Up to 20 Carriers Per Run</div>
+    <h1 class="carrier-title">Screen Multiple U.S. Carriers &amp; Export Risk CSV</h1>
+    <p class="hero-lead">
+      Paste up to 20 USDOT numbers (one per line, comma, or space separated) to audit active status, authority age, fleet anomalies, and MCS-150 compliance in a single batch.
+    </p>
+  </div>
+</section>
+
+<section class="section section-tight">
+  <div class="container">
+    <div class="card mb-16">
+      {% if error_message %}
+      <div class="alert alert-error">{{ error_message }}</div>
+      {% endif %}
+
+      <form action="/batch" method="post" class="form-stack">
+        <div class="field">
+          <label for="batch-dots">USDOT Numbers (max 20, digits only)</label>
+          <textarea
+            id="batch-dots"
+            name="dot_numbers"
+            class="textarea"
+            placeholder="264184&#10;239039&#10;5841326&#10;223009"
+            required
+          >{{ raw_input or "" }}</textarea>
+        </div>
+        <div class="action-row">
+          <button type="submit" class="btn btn-primary">Run Batch Risk Screening</button>
+          <button type="button" class="btn btn-secondary" data-load-batch-sample>Load 4 Sample USDOTs</button>
+        </div>
+      </form>
+    </div>
+
+    {% if batch_response %}
+    <div class="card mb-16">
+      <div class="nav-bar">
+        <div>
+          <h2>Screening Results ({{ batch_response.found }} of {{ batch_response.requested }} Found)</h2>
+          {% if batch_response.not_found %}
+          <p class="muted small">Not found in FMCSA records: <span class="mono">{{ batch_response.not_found | join(", ") }}</span></p>
+          {% endif %}
+        </div>
+        {% if batch_response.results %}
+        <button type="button" class="btn btn-primary btn-sm" data-download-csv>Download CSV</button>
+        {% endif %}
+      </div>
+
+      {% if batch_response.results %}
+      <div class="table-wrap mt-16">
+        <table id="batch-results-table">
+          <thead>
+            <tr>
+              <th>USDOT</th>
+              <th>Legal Name</th>
+              <th>Status</th>
+              <th>State</th>
+              <th>Units / Drivers</th>
+              <th>Added</th>
+              <th>MCS-150</th>
+              <th>Risk Score</th>
+              <th>Risk Level</th>
+              <th>Key Signals</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in batch_response.results %}
+            <tr>
+              <td class="mono" data-csv="{{ item.carrier.dot_number }}">
+                <a href="/carrier/{{ item.carrier.dot_number }}">{{ item.carrier.dot_number }}</a>
+              </td>
+              <td data-csv="{{ item.carrier.legal_name }}">
+                <a href="/carrier/{{ item.carrier.dot_number }}"><strong>{{ item.carrier.legal_name }}</strong></a>
+              </td>
+              <td data-csv="{{ item.carrier.status_label }}">
+                <span class="badge {% if item.carrier.status_code == 'A' %}badge-active{% else %}badge-inactive{% endif %}">
+                  {{ item.carrier.status_label }}
+                </span>
+              </td>
+              <td class="mono" data-csv="{{ item.carrier.phy_state or '' }}">{{ item.carrier.phy_state or "—" }}</td>
+              <td class="mono" data-csv="{{ item.carrier.power_units }}/{{ item.carrier.total_drivers }}">{{ "{:,}".format(item.carrier.power_units) }} / {{ "{:,}".format(item.carrier.total_drivers) }}</td>
+              <td class="mono" data-csv="{{ item.carrier.add_date or '' }}">{{ item.carrier.add_date or "—" }}</td>
+              <td class="mono" data-csv="{{ item.carrier.mcs150_date or 'Missing' }}">{{ item.carrier.mcs150_date or "Missing" }}</td>
+              <td class="mono" data-csv="{{ item.risk.score }}"><strong>{{ item.risk.score }}/100</strong></td>
+              <td data-csv="{{ item.risk.level }}">
+                <span class="badge badge-{{ item.risk.level | lower }}">{{ item.risk.level }}</span>
+              </td>
+              <td class="small" data-csv="{% for f in item.risk.factors %}{{ f.code }}({{ f.points }}){% if not loop.last %}; {% endif %}{% endfor %}">
+                {% if item.risk.factors %}
+                  {% for f in item.risk.factors[:3] %}
+                    <span class="mono">{{ f.code }}</span>{% if not loop.last %}, {% endif %}
+                  {% endfor %}
+                {% else %}
+                  Clean
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="alert alert-warn mt-16">None of the provided USDOT numbers matched an FMCSA record.</div>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="card card-dark mb-16">
+      <h3>Automate Batch Screening via REST API</h3>
+      <p class="small">POST up to 20 USDOT numbers to <span class="mono">/api/v1/batch</span> and receive structured JSON risk breakdowns:</p>
+      <pre class="code-block mt-12">curl -s -X POST {{ public_base_url }}/api/v1/batch \
+  -H "Content-Type: application/json" \
+  -d '{"dot_numbers": ["264184", "239039", "5841326", "223009"]}'</pre>
+    </div>
+
+    <div class="disclaimer-box">
+      <strong>Verification Disclaimer:</strong> {{ disclaimer }}
+    </div>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}CarrierShield by VelaGrid — Instant FMCSA &amp; Double-Brokering Risk Check{% endblock %}</title>
+  <meta name="description" content="{% block description %}Verify any U.S. motor carrier by USDOT number in seconds. Transparent FMCSA compliance &amp; double-brokering risk scoring, batch screening, and REST API by VelaGrid.{% endblock %}">
+  {% if canonical_url %}<link rel="canonical" href="{{ canonical_url }}">{% endif %}
+  <meta property="og:site_name" content="CarrierShield by VelaGrid">
+  <meta property="og:type" content="{% block og_type %}website{% endblock %}">
+  <meta property="og:title" content="{% block og_title %}CarrierShield by VelaGrid — Instant USDOT &amp; FMCSA Risk Check{% endblock %}">
+  <meta property="og:description" content="{% block og_description %}Instant FMCSA carrier compliance verification, deterministic double-brokering risk scoring, batch screening, and REST API.{% endblock %}">
+  {% if canonical_url %}<meta property="og:url" content="{{ canonical_url }}">{% endif %}
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+  {% block head_extra %}{% endblock %}
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a href="/" class="brand" aria-label="CarrierShield Home">
+        <span class="brand-mark" aria-hidden="true">CS</span>
+        <span>CarrierShield<span class="brand-sub">by VelaGrid</span></span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="/">Carrier Lookup</a>
+        <a href="/batch">Batch Screener</a>
+        <a href="/docs">REST API</a>
+        <a href="/#pro-access" class="nav-cta">Pro Access ($49/mo)</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">CS</span>
+            <span>CarrierShield<span class="brand-sub">by VelaGrid Labs</span></span>
+          </div>
+          <p class="small mt-12">
+            Real-time U.S. DOT / FMCSA motor carrier verification, deterministic double-brokering risk signals, and freight compliance API.
+          </p>
+        </div>
+        <div class="footer-links">
+          <a href="/">Lookup</a>
+          <a href="/batch">Batch Screener</a>
+          <a href="/docs">API Docs</a>
+          <a href="/llms.txt">llms.txt</a>
+          <a href="/sitemap.xml">Sitemap</a>
+          <a href="/privacy">Privacy</a>
+          <a href="/terms">Terms</a>
+        </div>
+      </div>
+      <div class="small mt-16">
+        Data sourced from public U.S. Department of Transportation / FMCSA Socrata Open Data (dataset <span class="mono">az4n-8mr2</span>). Risk scores are an informational verification aid, not legal advice or insurance verification.
+      </div>
+    </div>
+  </footer>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
