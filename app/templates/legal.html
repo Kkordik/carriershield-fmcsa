@@ -4,7 +4,7 @@
 {% block description %}{{ page_description }}{% endblock %}
 
 {% block content %}
-<section class="page-head">
+<section class="page-head page-head-grid">
   <div class="container">
     <span class="eyebrow">VelaGrid Labs · Legal</span>
     <h1>{{ page_title }}</h1>
@@ -12,9 +12,9 @@
   </div>
 </section>
 
-<section class="section section-tight section-flush">
+<section class="section section-tight">
   <div class="container">
-    <article class="prose">
+    <article class="prose panel">
       {% if page_kind == "privacy" %}
       <h2>1. Public FMCSA Data</h2>
       <p>CarrierShield by VelaGrid Labs displays public U.S. Department of Transportation (US DOT) and Federal Motor Carrier Safety Administration (FMCSA) motor carrier census records sourced from <span class="mono">data.transportation.gov</span> (dataset <span class="mono">az4n-8mr2</span>). We cache public carrier records locally for up to 12 hours to ensure fast verification and protect upstream public infrastructure.</p>

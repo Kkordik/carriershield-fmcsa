@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}CarrierShield by VelaGrid — Instant FMCSA &amp; Double-Brokering Risk Check{% endblock %}</title>
   <meta name="description" content="{% block description %}Verify any U.S. motor carrier by USDOT number in seconds. Transparent FMCSA compliance &amp; double-brokering risk scoring, batch screening, and REST API by VelaGrid.{% endblock %}">
+  <meta name="theme-color" content="#FFFFFF">
   {% if canonical_url %}<link rel="canonical" href="{{ canonical_url }}">{% endif %}
   <meta property="og:site_name" content="CarrierShield by VelaGrid">
   <meta property="og:type" content="{% block og_type %}website{% endblock %}">
@@ -12,56 +13,58 @@
   <meta property="og:description" content="{% block og_description %}Instant FMCSA carrier compliance verification, deterministic double-brokering risk scoring, batch screening, and REST API.{% endblock %}">
   {% if canonical_url %}<meta property="og:url" content="{{ canonical_url }}">{% endif %}
   <link rel="icon" href="{{ static_url('favicon.svg') }}" type="image/svg+xml">
+  <link rel="preload" href="/static/fonts/plus-jakarta-sans-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/static/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="/static/fonts/newsreader-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/ibm-plex-mono-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ static_url('styles.css') }}">
   {% block head_extra %}{% endblock %}
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
     <div class="container header-row">
       <a href="/" class="brand" aria-label="CarrierShield home">
-        <span class="brand-mark" aria-hidden="true">CS</span>
-        <span>CarrierShield<span class="brand-sub">by VelaGrid</span></span>
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+          <rect width="32" height="32" rx="8" class="brand-mark-bg"/>
+          <path d="M16 6.5l8 3v6.2c0 4.9-3.3 8.6-8 10.3-4.7-1.7-8-5.4-8-10.3V9.5l8-3z" class="brand-mark-shield"/>
+          <path d="M12.4 16.2l2.6 2.6 4.8-5" class="brand-mark-tick"/>
+        </svg>
+        <span class="brand-name">CarrierShield<span class="brand-sub">by VelaGrid</span></span>
       </a>
       <nav class="nav-links" aria-label="Main navigation">
         <a href="/">Lookup</a>
-        <a href="/batch">Batch<span class="nav-full"> Screener</span></a>
+        <a href="/batch">Batch Screener</a>
         <a href="/docs">API Docs</a>
       </nav>
-      <a href="/#pro-access" class="btn btn-primary btn-sm header-cta"><span class="cta-long">Pro Access · $49/mo</span><span class="cta-short">Pro ($49)</span></a>
+      <a href="/#pro-access" class="btn btn-primary btn-sm header-cta">Pro · $49/mo</a>
     </div>
   </header>
 
-  <main>
+  <main id="main">
     {% block content %}{% endblock %}
   </main>
 
   <footer class="site-footer">
-    <div class="container">
-      <div class="footer-grid">
-        <div>
-          <span class="brand">
-            <span class="brand-mark" aria-hidden="true">CS</span>
-            <span>CarrierShield<span class="brand-sub">by VelaGrid Labs</span></span>
-          </span>
-          <p class="small">
-            U.S. DOT / FMCSA motor carrier lookup, rule-based double-brokering risk scoring, batch screening and a JSON API for freight brokers and shippers.
-          </p>
-        </div>
-        <nav class="footer-links" aria-label="Footer">
-          <a href="/">Lookup</a>
-          <a href="/privacy">Privacy</a>
-          <a href="/batch">Batch Screener</a>
-          <a href="/terms">Terms</a>
-          <a href="/docs">API Docs</a>
-          <a href="/sitemap.xml">Sitemap</a>
-          <a href="/llms.txt">llms.txt</a>
-        </nav>
-      </div>
-      <div class="footer-note">
-        Data: public U.S. Department of Transportation / FMCSA Socrata Open Data, census dataset <span class="mono">az4n-8mr2</span>. Risk scores are an informational verification aid, not legal advice or insurance verification.
-      </div>
+    <div class="container footer-row">
+      <a href="/" class="brand brand-footer" aria-label="CarrierShield home">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+          <rect width="32" height="32" rx="8" class="brand-mark-bg"/>
+          <path d="M16 6.5l8 3v6.2c0 4.9-3.3 8.6-8 10.3-4.7-1.7-8-5.4-8-10.3V9.5l8-3z" class="brand-mark-shield"/>
+          <path d="M12.4 16.2l2.6 2.6 4.8-5" class="brand-mark-tick"/>
+        </svg>
+        <span class="brand-name">CarrierShield<span class="brand-sub">by VelaGrid Labs</span></span>
+      </a>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="/batch">Batch</a>
+        <a href="/docs">API</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
+        <a href="/sitemap.xml">Sitemap</a>
+        <a href="/llms.txt">llms.txt</a>
+      </nav>
+    </div>
+    <div class="container footer-note">
+      Public FMCSA census data <span class="mono">az4n-8mr2</span>. Informational aid, not legal advice.
     </div>
   </footer>
 

@@ -3,302 +3,341 @@
 {% block title %}CarrierShield by VelaGrid — USDOT / FMCSA Carrier Check &amp; Double-Brokering Risk Score{% endblock %}
 {% block description %}Check any U.S. trucking carrier by USDOT number or company name against live FMCSA census records. Rule-by-rule double-brokering risk score, batch CSV screener and REST API at $49/mo.{% endblock %}
 
+{% macro gauge_svg(score) -%}
+<svg class="gauge-svg" viewBox="0 0 200 110" aria-hidden="true" focusable="false">
+  <path class="gauge-track" d="M20 100a80 80 0 0 1 160 0" pathLength="100"/>
+  <path class="gauge-arc" data-gauge-arc d="M20 100a80 80 0 0 1 160 0" pathLength="100" stroke-dasharray="100 101" stroke-dashoffset="{{ 100 - score }}"/>
+  <path class="gauge-tick" d="M35.7 35.7L31.4 31.4M85.8 10.1L84.8 4.2M153.5 26.4L157 21.5"/>
+</svg>
+{%- endmacro %}
+
+{% macro rule_bar(code, pts) -%}
+<li class="rb {{ 'rb-neg' if pts < 0 else 'rb-pos' }}">
+  <span class="rb-code">{{ code }}</span>
+  <span class="rb-pts">{{ ('+' ~ pts) if pts > 0 else ('−' ~ (-pts)) }}</span>
+  <span class="rb-track"><span class="rb-fill" data-w="{{ pts | abs }}"></span></span>
+</li>
+{%- endmacro %}
+
+{% macro scenario_shell() -%}
+<div class="sb-head">
+  <span class="sb-flag sb-flag-synthetic">Synthetic example · Not a real carrier</span>
+  <div class="sb-name">Demo Freight Risk Specimen</div>
+  <div class="sb-meta">USDOT 0000000 · Active · 41d · 0 trucks</div>
+</div>
+<ul class="sb-rules" aria-label="Rules that fired">
+  {{ rule_bar("ZERO_POWER_UNITS", 25) }}
+  {{ rule_bar("NEW_AUTHORITY_90D", 25) }}
+  {{ rule_bar("MISSING_MCS150", 12) }}
+  {{ rule_bar("ADDRESS_OR_PHONE_GAP", 10) }}
+  {{ rule_bar("FREE_WEBMAIL_DOMAIN", 8) }}
+  <li class="rb-total"><span>Score</span><span class="mono">= 80</span></li>
+</ul>
+<div class="sb-action sb-action-critical"><span class="sb-action-dot" aria-hidden="true"></span><span>Hold load — verify COI &amp; FMCSA phone directly.</span></div>
+{%- endmacro %}
+
+{% macro scenario_schneider() -%}
+<div class="sb-head">
+  <span class="sb-flag sb-flag-verified">USDOT 264184 · Verified record</span>
+  <div class="sb-name">Schneider National Carriers</div>
+  <div class="sb-meta">9,866 power units · 41y active</div>
+</div>
+<ul class="sb-rules" aria-label="Rules that fired">
+  {{ rule_bar("ESTABLISHED_AUTHORITY", -8) }}
+  {{ rule_bar("LARGE_STABLE_FLEET", -6) }}
+  <li class="rb-total"><span>Score</span><span class="mono">−14 → 0 (floor)</span></li>
+</ul>
+<div class="sb-action sb-action-low"><span class="sb-action-dot" aria-hidden="true"></span><span>Standard checks apply.</span><a href="/carrier/264184" class="sb-link">Open full dossier →</a></div>
+{%- endmacro %}
+
+{% macro scenario_oos() -%}
+<div class="sb-head">
+  <span class="sb-flag sb-flag-synthetic">Synthetic example · Not a real carrier</span>
+  <div class="sb-name">Demo Inactive Authority Specimen</div>
+  <div class="sb-meta">USDOT 0000001 · Out of service · Unsatisfactory</div>
+</div>
+<ul class="sb-rules" aria-label="Rules that fired">
+  {{ rule_bar("INACTIVE_STATUS", 45) }}
+  {{ rule_bar("UNSATISFACTORY_SAFETY_RATING", 45) }}
+  <li class="rb-total"><span>Score</span><span class="mono">= 90</span></li>
+</ul>
+<div class="sb-action sb-action-critical"><span class="sb-action-dot" aria-hidden="true"></span><span>Do not tender — operating authority inactive.</span></div>
+{%- endmacro %}
+
 {% block content %}
 <section class="hero">
   <div class="container hero-grid">
     <div class="hero-copy">
-      <span class="eyebrow">FMCSA carrier screening for freight brokers</span>
-      <h1>Verify a U.S. carrier before you sign the rate confirmation.</h1>
-      <p class="hero-lead">
-        Enter a USDOT number or company name to see FMCSA operating status, fleet size, MCS-150 filing age and a 0–100 risk score that lists every rule behind it.
-      </p>
+      <span class="live-pill"><span class="pulse-dot" aria-hidden="true"></span>Live FMCSA census · <span class="mono">az4n-8mr2</span></span>
+      <h1>Catch fake carriers before tendering freight.</h1>
+      <p class="hero-lead">Instant USDOT check and deterministic <span class="nowrap">0–100</span> double-brokering risk score.</p>
 
-      <form action="/search" method="get" class="search-form" role="search" aria-label="Search FMCSA carriers">
-        <input
-          type="text"
-          name="q"
-          class="search-input"
-          placeholder="USDOT number or carrier legal name"
-          required
-          minlength="2"
-          maxlength="80"
-          autocomplete="off"
-          aria-label="USDOT number or carrier name"
-        >
+      <form action="/search" method="get" class="search-bar" role="search" aria-label="Search FMCSA carriers">
+        <label class="search-field">
+          <svg class="icon search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+          <input type="text" name="q" class="search-input" data-search-input placeholder="USDOT number or carrier name" required minlength="2" maxlength="80" autocomplete="off" aria-label="USDOT number or carrier name" aria-keyshortcuts="/">
+          <kbd class="kbd" aria-hidden="true">/</kbd>
+        </label>
         <select name="state" class="search-state" aria-label="Optional state filter">
           <option value="">All states</option>
           {% for st in us_states %}
           <option value="{{ st }}">{{ st }}</option>
           {% endfor %}
         </select>
-        <button type="submit" class="btn btn-primary">Screen Carrier</button>
+        <button type="submit" class="btn btn-primary search-btn">Screen</button>
       </form>
 
-      <ul class="quick-links" aria-label="Example live carrier records">
+      <ul class="quick-chips" aria-label="Try a live carrier record">
         <li class="quick-label">Try</li>
-        <li><a href="/carrier/264184"><span class="mono">264184</span>Schneider National</a></li>
-        <li><a href="/carrier/239039"><span class="mono">239039</span>FedEx Freight</a></li>
-        <li><a href="/carrier/80806"><span class="mono">80806</span>J.B. Hunt</a></li>
+        <li><a class="chip" href="/carrier/264184"><span class="mono">264184</span>Schneider</a></li>
+        <li><a class="chip" href="/carrier/239039"><span class="mono">239039</span>FedEx</a></li>
+        <li><a class="chip" href="/carrier/80806"><span class="mono">80806</span>J.B. Hunt</a></li>
       </ul>
 
-      <ul class="trust-strip">
-        <li>Free single lookup</li>
-        <li>No login</li>
-        <li>Source: US DOT / FMCSA census <span class="mono">az4n-8mr2</span></li>
+      <ul class="trust-ticks">
+        <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Free lookup</li>
+        <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>No login</li>
+        <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Direct DOT data</li>
       </ul>
     </div>
 
-    <aside class="specimen" aria-label="Synthetic example of a high-risk carrier report">
-      <div class="specimen-flag">
-        <span>Sample report</span>
-        <span class="badge badge-ink">Synthetic example · Not a real carrier</span>
-      </div>
-
-      <div class="specimen-head">
-        <div>
-          <div class="specimen-id">USDOT 0000000 · MC-000000</div>
-          <div class="specimen-name">Demo Freight Risk Specimen</div>
-          <div class="specimen-meta">Active · Authority added 41 days ago · 0 power units</div>
-        </div>
-        <div class="specimen-score">
-          <div class="score-figure">80<small> / 100</small></div>
-          <span class="badge badge-critical">Critical risk</span>
+    <div class="sandbox" data-sandbox>
+      <div class="sandbox-bar">
+        <div class="sandbox-tabs" role="tablist" aria-label="Example carrier risk reports">
+          <button type="button" class="sb-tab is-active" role="tab" id="sb-tab-shell" aria-selected="true" aria-controls="sb-panel" data-scenario="shell" data-score="80" data-tier="critical"><span class="sb-tab-dot tier-critical" aria-hidden="true"></span>Shell Alert · <span class="mono">80</span></button>
+          <button type="button" class="sb-tab" role="tab" id="sb-tab-schneider" aria-selected="false" aria-controls="sb-panel" tabindex="-1" data-scenario="schneider" data-score="0" data-tier="low"><span class="sb-tab-dot tier-low" aria-hidden="true"></span>Schneider · <span class="mono">0</span></button>
+          <button type="button" class="sb-tab" role="tab" id="sb-tab-oos" aria-selected="false" aria-controls="sb-panel" tabindex="-1" data-scenario="oos" data-score="90" data-tier="critical"><span class="sb-tab-dot tier-critical" aria-hidden="true"></span>Out of Service · <span class="mono">90</span></button>
         </div>
       </div>
 
-      <div class="tier-scale" aria-hidden="true">
-        <div class="tier-track"><span></span><span></span><span></span><span></span></div>
-        <div class="tier-marker at-80"></div>
-        <div class="tier-labels"><span>Low</span><span>Mod</span><span>High</span><span>Critical</span></div>
+      <div class="sandbox-panel" id="sb-panel" role="tabpanel" aria-labelledby="sb-tab-shell" data-sb-panel>
+        <div class="gauge gauge-critical" data-gauge data-score="80">
+          {{ gauge_svg(80) }}
+          <div class="gauge-readout"><span class="gauge-num" data-gauge-num>80</span><span class="gauge-max">/100</span></div>
+          <span class="badge badge-critical" data-gauge-badge>Critical risk</span>
+        </div>
+        <div class="sb-swap" data-sb-swap aria-live="polite">
+          {{ scenario_shell() }}
+        </div>
       </div>
 
-      <table class="specimen-rules">
-        <thead>
-          <tr><th>Rule</th><th>Why it fired</th><th class="num">Pts</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>ZERO_POWER_UNITS</td><td>Active, no trucks on file</td><td class="num">+25</td></tr>
-          <tr><td>NEW_AUTHORITY_90D</td><td>Authority 41 days old</td><td class="num">+25</td></tr>
-          <tr><td>MISSING_MCS150</td><td>No MCS-150 filing date</td><td class="num">+12</td></tr>
-          <tr><td>ADDRESS_OR_PHONE_GAP</td><td>PO Box as physical address</td><td class="num">+10</td></tr>
-          <tr><td>FREE_WEBMAIL_DOMAIN</td><td>Contact on @gmail.com</td><td class="num">+8</td></tr>
-        </tbody>
-        <tfoot>
-          <tr><td colspan="2">Risk score</td><td class="num">80</td></tr>
-        </tfoot>
-      </table>
-
-      <p class="specimen-verdict">
-        <strong>A broker would hold this load.</strong> No equipment, a six-week-old authority and a mail-drop address is the usual shape of a re-brokering shell. Call the insurer for the COI and the phone number on the FMCSA record before tendering.
-      </p>
-    </aside>
+      <template data-sb-tpl="shell">{{ scenario_shell() }}</template>
+      <template data-sb-tpl="schneider">{{ scenario_schneider() }}</template>
+      <template data-sb-tpl="oos">{{ scenario_oos() }}</template>
+    </div>
   </div>
 </section>
 
 <section class="section" id="methodology">
-  <div class="container ledger-grid">
-    <div class="ledger-intro">
-      <span class="eyebrow">Methodology</span>
-      <h2>A score you can audit line by line.</h2>
-      <p>
-        Each red flag in the carrier's FMCSA census record adds points; a long, active history and a real fleet take a few away. The total is clamped to 0–100.
-      </p>
-      <p>
-        The same record always produces the same score. There is no model and no hidden weighting: every report shows which rules fired and why.
-      </p>
-
-      <table class="tier-table" aria-label="Risk tiers">
-        <thead><tr><th>Tier</th><th class="num">Score</th></tr></thead>
-        <tbody>
-          <tr><td><span class="badge badge-low">Low</span></td><td class="mono num">0–24</td></tr>
-          <tr><td><span class="badge badge-moderate">Moderate</span></td><td class="mono num">25–44</td></tr>
-          <tr><td><span class="badge badge-high">High</span></td><td class="mono num">45–69</td></tr>
-          <tr><td><span class="badge badge-critical">Critical</span></td><td class="mono num">70–100</td></tr>
-        </tbody>
-      </table>
+  <div class="container">
+    <div class="section-head reveal">
+      <h2>Four signals. Every point explained.</h2>
+      <p>Deterministic rules from public FMCSA filings—never a black-box score.</p>
     </div>
 
-    <div class="ledger">
-      <table aria-label="Scoring rules">
-        <tbody>
-          <tr class="group"><td colspan="3">Authority &amp; status</td></tr>
-          <tr><td class="code">INACTIVE_STATUS</td><td class="desc">USDOT status is Inactive, Out of Service or Pending instead of Active</td><td class="pts pos">+45</td></tr>
-          <tr><td class="code">UNSATISFACTORY_SAFETY_RATING</td><td class="desc">FMCSA safety rating is Unsatisfactory (49 CFR 385.13)</td><td class="pts pos">+45</td></tr>
-          <tr><td class="code">NEW_AUTHORITY_90D</td><td class="desc">Record added to the FMCSA census less than 90 days ago</td><td class="pts pos">+25</td></tr>
-          <tr><td class="code">YOUNG_AUTHORITY_180D</td><td class="desc">Record added 90–180 days ago</td><td class="pts pos">+12</td></tr>
-          <tr><td class="code">ESTABLISHED_AUTHORITY</td><td class="desc">Active for more than 3 years</td><td class="pts neg">−8</td></tr>
+    <div class="signal-grid">
+      <a class="signal-card reveal" href="#rules-authority" data-open-rules="authority">
+        <span class="signal-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8.5 8h7M8.5 11.5h4.5"/><circle cx="14.5" cy="16" r="2"/></svg></span>
+        <span class="signal-title">Authority</span>
+        <span class="signal-chips"><span class="pt pt-pos">+45 Inactive</span><span class="pt pt-pos">+25 &lt;90d</span><span class="pt pt-neg">−8 3y+</span></span>
+      </a>
+      <a class="signal-card reveal" href="#rules-fleet" data-open-rules="fleet">
+        <span class="signal-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 6.5h11.5v9.5H2.5z"/><path d="M14 9.5h4l3.5 3.5v3H14"/><circle cx="6.5" cy="17.5" r="1.9"/><circle cx="17.5" cy="17.5" r="1.9"/></svg></span>
+        <span class="signal-title">Fleet</span>
+        <span class="signal-chips"><span class="pt pt-pos">+25 0 units</span><span class="pt pt-pos">+15 &gt;4 drivers/unit</span><span class="pt pt-neg">−6 10+ units</span></span>
+      </a>
+      <a class="signal-card reveal" href="#rules-filings" data-open-rules="filings">
+        <span class="signal-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M12 12.5v3l2 1.2"/></svg></span>
+        <span class="signal-title">Filings</span>
+        <span class="signal-chips"><span class="pt pt-pos">+18 MCS-150 &gt;24m</span><span class="pt pt-pos">+12 Missing</span></span>
+      </a>
+      <a class="signal-card reveal" href="#rules-contact" data-open-rules="contact">
+        <span class="signal-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.8 7 8.2 6 8.2-6"/></svg></span>
+        <span class="signal-title">Contact</span>
+        <span class="signal-chips"><span class="pt pt-pos">+10 PO Box / no phone</span><span class="pt pt-pos">+8 Webmail</span></span>
+      </a>
+    </div>
 
-          <tr class="group"><td colspan="3">Fleet</td></tr>
-          <tr><td class="code">ZERO_POWER_UNITS</td><td class="desc">Active registration with 0 power units</td><td class="pts pos">+25</td></tr>
-          <tr><td class="code">DRIVER_UNIT_ANOMALY</td><td class="desc">More than 4 drivers per registered power unit</td><td class="pts pos">+15</td></tr>
-          <tr><td class="code">LARGE_STABLE_FLEET</td><td class="desc">10 or more power units on an active record</td><td class="pts neg">−6</td></tr>
+    <details class="rules-drawer reveal" id="rules-drawer" data-rules-drawer>
+      <summary>
+        <span>Inspect all 12 scoring rules &amp; tier thresholds</span>
+        <svg class="icon drawer-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
+      </summary>
+      <div class="drawer-body">
+        <div class="table-wrap">
+          <table class="rules-table" aria-label="All scoring rules">
+            <tbody id="rules-authority" data-rule-group="authority">
+              <tr class="group"><th colspan="3" scope="colgroup">Authority &amp; status</th></tr>
+              <tr><td class="code">INACTIVE_STATUS</td><td>USDOT status Inactive, Out of Service or Pending</td><td class="pts pos">+45</td></tr>
+              <tr><td class="code">UNSATISFACTORY_SAFETY_RATING</td><td>FMCSA safety rating Unsatisfactory (49 CFR 385.13)</td><td class="pts pos">+45</td></tr>
+              <tr><td class="code">NEW_AUTHORITY_90D</td><td>Added to the FMCSA census under 90 days ago</td><td class="pts pos">+25</td></tr>
+              <tr><td class="code">YOUNG_AUTHORITY_180D</td><td>Added 90–180 days ago</td><td class="pts pos">+12</td></tr>
+              <tr><td class="code">ESTABLISHED_AUTHORITY</td><td>Active for more than 3 years</td><td class="pts neg">−8</td></tr>
+            </tbody>
+            <tbody id="rules-fleet" data-rule-group="fleet">
+              <tr class="group"><th colspan="3" scope="colgroup">Fleet</th></tr>
+              <tr><td class="code">ZERO_POWER_UNITS</td><td>Active registration with 0 power units</td><td class="pts pos">+25</td></tr>
+              <tr><td class="code">DRIVER_UNIT_ANOMALY</td><td>More than 4 drivers per power unit</td><td class="pts pos">+15</td></tr>
+              <tr><td class="code">LARGE_STABLE_FLEET</td><td>10 or more power units, active record</td><td class="pts neg">−6</td></tr>
+            </tbody>
+            <tbody id="rules-filings" data-rule-group="filings">
+              <tr class="group"><th colspan="3" scope="colgroup">Filings</th></tr>
+              <tr><td class="code">OVERDUE_MCS150</td><td>Last MCS-150 update over 24 months ago</td><td class="pts pos">+18</td></tr>
+              <tr><td class="code">MISSING_MCS150</td><td>No MCS-150 filing date on record</td><td class="pts pos">+12</td></tr>
+            </tbody>
+            <tbody id="rules-contact" data-rule-group="contact">
+              <tr class="group"><th colspan="3" scope="colgroup">Contact</th></tr>
+              <tr><td class="code">ADDRESS_OR_PHONE_GAP</td><td>PO Box or incomplete address, undeliverable flag, or no phone</td><td class="pts pos">+10</td></tr>
+              <tr><td class="code">FREE_WEBMAIL_DOMAIN</td><td>Registered email on a consumer webmail domain</td><td class="pts pos">+8</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="tier-row" aria-label="Risk tiers">
+          <span class="tier-chip"><span class="badge badge-low">Low</span><span class="mono">0–24</span></span>
+          <span class="tier-chip"><span class="badge badge-moderate">Moderate</span><span class="mono">25–44</span></span>
+          <span class="tier-chip"><span class="badge badge-high">High</span><span class="mono">45–69</span></span>
+          <span class="tier-chip"><span class="badge badge-critical">Critical</span><span class="mono">70–100</span></span>
+        </div>
+        <p class="drawer-note">Total is clamped to 0–100. Shown at 0 points: prior revocation flag, and an active USDOT whose MC/MX/FF dockets are all inactive.</p>
+      </div>
+    </details>
+  </div>
+</section>
 
-          <tr class="group"><td colspan="3">Filings &amp; contact</td></tr>
-          <tr><td class="code">OVERDUE_MCS150</td><td class="desc">Last MCS-150 update more than 24 months ago</td><td class="pts pos">+18</td></tr>
-          <tr><td class="code">MISSING_MCS150</td><td class="desc">No MCS-150 filing date on record</td><td class="pts pos">+12</td></tr>
-          <tr><td class="code">ADDRESS_OR_PHONE_GAP</td><td class="desc">PO Box or incomplete physical address, undeliverable flag, or no phone</td><td class="pts pos">+10</td></tr>
-          <tr><td class="code">FREE_WEBMAIL_DOMAIN</td><td class="desc">Registered email on a consumer webmail domain</td><td class="pts pos">+8</td></tr>
-        </tbody>
-      </table>
-      <p class="ledger-note">Also shown at 0 points: prior revocation flag on file, and an active USDOT with every MC/MX/FF docket inactive.</p>
+<section class="band-dark" id="api-playground">
+  <div class="container api-grid">
+    <div class="api-copy reveal">
+      <span class="eyebrow eyebrow-dark">Automation &amp; batch</span>
+      <h2>Screen 1 carrier or 500 via API.</h2>
+      <p>Drop carrier checks into your TMS, Slack bot, or onboarding queue.</p>
+      <ul class="dark-pills">
+        <li><span class="mono">20</span> free / <span class="mono">500</span> Pro</li>
+        <li>JSON &amp; CSV</li>
+        <li>OpenAPI 3.1</li>
+      </ul>
+      <div class="action-row">
+        <a href="/batch" class="btn btn-primary">Open Batch Screener →</a>
+        <a href="/docs" class="btn btn-ghost-dark">API Docs</a>
+      </div>
+    </div>
+
+    <div class="terminal reveal" data-playground data-endpoint="/api/v1/carrier/264184">
+      <div class="term-bar">
+        <div class="term-tabs" role="tablist" aria-label="API example language">
+          <button type="button" class="term-tab is-active" role="tab" id="term-tab-curl" aria-selected="true" aria-controls="term-pane-curl" data-term-tab="curl">cURL</button>
+          <button type="button" class="term-tab" role="tab" id="term-tab-python" aria-selected="false" aria-controls="term-pane-python" tabindex="-1" data-term-tab="python">Python</button>
+          <button type="button" class="term-tab" role="tab" id="term-tab-json" aria-selected="false" aria-controls="term-pane-json" tabindex="-1" data-term-tab="json">Live JSON</button>
+        </div>
+        <div class="term-actions">
+          <button type="button" class="term-btn" data-term-copy hidden>Copy</button>
+          <button type="button" class="term-btn term-run" data-run-live hidden>▶ Run Live</button>
+        </div>
+      </div>
+      <pre class="term-pane" id="term-pane-curl" role="tabpanel" aria-labelledby="term-tab-curl" data-term-pane="curl"><span class="tok-prompt">$</span> <span class="tok-cmd">curl</span> -s <span class="tok-str">{{ public_base_url }}/api/v1/carrier/264184</span> \
+    | <span class="tok-cmd">jq</span> <span class="tok-str">'.risk | {score, level}'</span><span class="tok-out">
+<span class="tok-dim">{</span>
+  <span class="tok-key">"score"</span>: <span class="tok-num">0</span>,
+  <span class="tok-key">"level"</span>: <span class="tok-str">"LOW"</span>
+<span class="tok-dim">}</span></span></pre>
+      <pre class="term-pane" id="term-pane-python" role="tabpanel" aria-labelledby="term-tab-python" data-term-pane="python" hidden><span class="tok-kw">import</span> httpx
+
+r = httpx.get(<span class="tok-str">"{{ public_base_url }}/api/v1/carrier/264184"</span>)
+risk = r.json()[<span class="tok-str">"risk"</span>]
+<span class="tok-cmd">print</span>(risk[<span class="tok-str">"score"</span>], risk[<span class="tok-str">"level"</span>])<span class="tok-out">
+<span class="tok-dim"># → 0 LOW</span></span></pre>
+      <pre class="term-pane term-json" id="term-pane-json" role="tabpanel" aria-labelledby="term-tab-json" data-term-pane="json" data-json-out hidden>{
+  <span class="tok-key">"carrier"</span>: {
+    <span class="tok-key">"dot_number"</span>: <span class="tok-str">"264184"</span>,
+    <span class="tok-key">"legal_name"</span>: <span class="tok-str">"SCHNEIDER NATIONAL CARRIERS INC"</span>,
+    <span class="tok-key">"status_label"</span>: <span class="tok-str">"Active"</span>,
+    <span class="tok-key">"power_units"</span>: <span class="tok-num">9866</span>
+  },
+  <span class="tok-key">"risk"</span>: {
+    <span class="tok-key">"score"</span>: <span class="tok-num">0</span>,
+    <span class="tok-key">"level"</span>: <span class="tok-str">"LOW"</span>
+  }
+}</pre>
+      <div class="term-foot">
+        <span class="mono term-endpoint"><span class="term-method">GET</span> /api/v1/carrier/264184</span>
+        <span class="latency" data-latency>Snapshot</span>
+      </div>
     </div>
   </div>
 </section>
 
 <section class="section" id="pricing">
-  <div class="container split">
-    <div>
-      <span class="eyebrow">Pricing</span>
+  <div class="container pricing-grid">
+    <div class="compare reveal">
       <h2>CarrierShield Pro vs. Carrier411</h2>
-      <p class="muted">The checks a brokerage runs every day, without a $2,000–$3,000 annual contract.</p>
-      <div class="table-wrap mt-24">
+      <div class="table-wrap compare-wrap">
         <table class="compare-table">
           <thead>
             <tr>
-              <th scope="col">Capability</th>
-              <th scope="col" class="us">CarrierShield Pro</th>
-              <th scope="col">Carrier411</th>
+              <th scope="col"><span class="visually-hidden">Capability</span></th>
+              <th scope="col" class="us">CarrierShield Pro<span class="col-price mono">$49/mo</span></th>
+              <th scope="col" class="them">Carrier411<span class="col-price mono">$149–$249/mo</span></th>
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td>Monthly price</td>
-              <td class="us"><span class="price-callout">$49/mo</span></td>
-              <td class="them"><span class="price-old">$149–$249/mo</span></td>
-            </tr>
-            <tr>
-              <td>Single USDOT lookup</td>
-              <td class="us">Free, no login</td>
-              <td class="them">Paid seat</td>
-            </tr>
-            <tr>
-              <td>Risk score explanation</td>
-              <td class="us">Every rule and point shown</td>
-              <td class="them">Proprietary rating</td>
-            </tr>
-            <tr>
-              <td>Batch screening + CSV</td>
-              <td class="us">20 free · 500 on Pro</td>
-              <td class="them">Portal workflow</td>
-            </tr>
-            <tr>
-              <td>JSON REST API + OpenAPI</td>
-              <td class="us">Included (<a href="/docs">/docs</a>)</td>
-              <td class="them">Enterprise add&#8209;on</td>
-            </tr>
-            <tr>
-              <td>Annual contract</td>
-              <td class="us">None, cancel anytime</td>
-              <td class="them">Contract terms</td>
-            </tr>
+            <tr><th scope="row">Single lookup</th><td class="us">Free, no login</td><td class="them">Paid seat</td></tr>
+            <tr><th scope="row">Score logic</th><td class="us">Every rule shown</td><td class="them">Proprietary</td></tr>
+            <tr><th scope="row">Batch + CSV</th><td class="us">20 free · 500 Pro</td><td class="them">Portal workflow</td></tr>
+            <tr><th scope="row">REST API</th><td class="us">Included</td><td class="them">Enterprise add&#8209;on</td></tr>
+            <tr><th scope="row">Contract</th><td class="us">Cancel anytime</td><td class="them">Contract terms</td></tr>
           </tbody>
         </table>
       </div>
-      <p class="compare-foot">Confirm current Carrier411 plans and pricing with the vendor.</p>
+      <p class="compare-foot">Verify Carrier411 pricing with the vendor.</p>
     </div>
 
-    <div class="panel api-panel">
-      <span class="eyebrow">For brokerages &amp; TMS teams</span>
-      <h2>Batch Screener &amp; REST API</h2>
-      <p>
-        Screen a whole onboarding queue at once, or call the same rules from your TMS, Slack bot or dispatch tooling.
-      </p>
-
-      <div class="terminal">
-        <div class="terminal-bar">
-          <span>Shell · single carrier</span>
-          <button type="button" class="copy-btn" data-copy-target="#curl-home" hidden>Copy</button>
+    <div class="pro-card reveal" id="pro-access">
+      <h3>Request Pro access</h3>
+      <ol class="step-chips">
+        <li><span class="step-n">1</span>Email</li>
+        <li><span class="step-n">2</span>Reply &lt;24h</li>
+        <li><span class="step-n">3</span>Activate</li>
+      </ol>
+      <form class="form-stack" data-lead-form action="/api/v1/leads" method="post">
+        <div data-lead-status class="alert hidden" role="status" aria-live="polite"></div>
+        <input type="hidden" name="source" value="homepage_pro_access">
+        <div class="hp-field" aria-hidden="true">
+          <label for="hp-web">Website</label>
+          <input type="text" id="hp-web" name="website" tabindex="-1" autocomplete="off">
         </div>
-        <pre class="code-block" id="curl-home">curl -s {{ public_base_url }}/api/v1/carrier/264184 \
-  | jq '.risk | {score, level}'</pre>
-      </div>
-
-      <div class="meta-cells">
-        <div class="meta-cell">
-          <div class="metric-label">Formats</div>
-          <div class="metric-value">JSON · CSV · SSR</div>
+        <div class="field">
+          <label for="lead-email">Work email</label>
+          <input id="lead-email" name="email" type="email" class="input" required autocomplete="email" placeholder="dispatch@yourbrokerage.com">
         </div>
-        <div class="meta-cell">
-          <div class="metric-label">Data freshness</div>
-          <div class="metric-value">12h FMCSA sync</div>
+        <div class="form-row">
+          <div class="field">
+            <label for="lead-company">Company</label>
+            <input id="lead-company" name="company" type="text" class="input" maxlength="120" autocomplete="organization" placeholder="Apex Freight LLC">
+          </div>
+          <div class="field">
+            <label for="lead-volume">Monthly checks</label>
+            <select id="lead-volume" name="fleet_volume" class="select">
+              <option value="">Select</option>
+              <option value="1-100 / mo">1 – 100</option>
+              <option value="100-1,000 / mo">100 – 1,000</option>
+              <option value="1,000-10,000 / mo">1,000 – 10,000</option>
+              <option value="10,000+ / mo (API)">10,000+ (API)</option>
+            </select>
+          </div>
         </div>
-      </div>
-
-      <div class="action-row">
-        <a href="/batch" class="btn btn-primary">Open Batch Screener</a>
-        <a href="/docs" class="btn btn-secondary">OpenAPI docs</a>
-      </div>
+        <button type="submit" class="btn btn-primary btn-block">Request Pro Access</button>
+        <p class="micro-trust">No card · Direct FMCSA data · Cancel anytime</p>
+        {% if pro_checkout_url %}
+        <a href="{{ pro_checkout_url }}" class="text-link" rel="noopener noreferrer">Or upgrade now →</a>
+        {% endif %}
+      </form>
     </div>
   </div>
-</section>
 
-<section class="section section-flush" id="pro-access">
   <div class="container">
-    <div class="pro-grid">
-      <div class="pro-copy">
-        <span class="eyebrow">Pro early access · $49/mo</span>
-        <h2>Get Pro API keys and watchlist alerts.</h2>
-        <p>
-          Pro is in early access. It adds API keys with higher rate limits, 500-carrier batch runs, TMS webhooks, and email alerts when a watched carrier goes inactive or changes its MCS-150, phone or email.
-        </p>
-        {% if pro_checkout_url %}
-        <div class="action-row">
-          <a href="{{ pro_checkout_url }}" class="btn btn-secondary" rel="noopener noreferrer">Upgrade directly to Pro ($49/mo)</a>
-        </div>
-        {% endif %}
-
-        <span class="eyebrow mt-24">What happens next</span>
-        <ol class="next-steps">
-          <li><div><strong>Send your work email</strong><span>Company and monthly volume are optional; they help us size your rate limits.</span></div></li>
-          <li><div><strong>We reply within one business day</strong><span>A person on the VelaGrid team sends access details and onboarding notes.</span></div></li>
-          <li><div><strong>Screen, then decide</strong><span>Billing starts only if you choose to turn on Pro for your account.</span></div></li>
-        </ol>
-      </div>
-
-      <div class="panel form-panel">
-        <h3>Request Pro early access</h3>
-        <p class="form-sub">For freight brokerages, 3PLs and TMS teams.</p>
-        <form class="form-stack" data-lead-form action="/api/v1/leads" method="post">
-          <div data-lead-status class="alert hidden" role="status" aria-live="polite"></div>
-          <input type="hidden" name="source" value="homepage_pro_access">
-          <div class="hp-field" aria-hidden="true">
-            <label for="hp-web">Website</label>
-            <input type="text" id="hp-web" name="website" tabindex="-1" autocomplete="off">
-          </div>
-
-          <div class="field">
-            <label for="lead-email">Work email *</label>
-            <input id="lead-email" name="email" type="email" class="input" required autocomplete="email" placeholder="dispatch@yourbrokerage.com">
-          </div>
-
-          <div class="form-row">
-            <div class="field">
-              <label for="lead-company">Brokerage / company</label>
-              <input id="lead-company" name="company" type="text" class="input" maxlength="120" autocomplete="organization" placeholder="Apex Freight LLC">
-            </div>
-            <div class="field">
-              <label for="lead-volume">Monthly carrier checks</label>
-              <select id="lead-volume" name="fleet_volume" class="select">
-                <option value="">Select volume</option>
-                <option value="1-100 / mo">1 – 100 checks / mo</option>
-                <option value="100-1,000 / mo">100 – 1,000 checks / mo</option>
-                <option value="1,000-10,000 / mo">1,000 – 10,000 checks / mo</option>
-                <option value="10,000+ / mo (API)">10,000+ checks / mo (API)</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <button type="submit" class="btn btn-primary">Request Pro API &amp; Watchlist Access</button>
-            <p class="micro-trust">No credit card · Direct FMCSA census data · 1&#8209;business&#8209;day reply</p>
-          </div>
-        </form>
-      </div>
-    </div>
-
-    <div class="disclaimer-box">
-      <strong>Verification disclaimer:</strong> {{ disclaimer }}
-    </div>
+    <details class="fineprint">
+      <summary>Verification disclaimer</summary>
+      <p>{{ disclaimer }}</p>
+    </details>
   </div>
 </section>
 {% endblock %}

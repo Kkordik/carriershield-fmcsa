@@ -1,51 +1,115 @@
-# DESIGN.md — CarrierShield by VelaGrid (Editorial Industrialism Spec)
+# CarrierShield by VelaGrid — Design Specification v3.0 («Living Product Craft»)
 
-Этот файл является источником правды по UI/UX для `carriershield-fmcsa` и реализует стандарт `/home/user/orca/projects/niche-catalogs/docs/DESIGN_METHODOLOGY.md`.
+> Follows `/home/user/orca/projects/niche-catalogs/docs/DESIGN_METHODOLOGY.md` (v2.0).
+> **Mission:** Fix the v2 "static Word document / wall of text" feel WITHOUT regressing into generic v1 "AI slop". CarrierShield must look and feel like a **living, tactile, modern freight-compliance & API tool** (Stripe × Attio × Linear × Ramp craft).
 
-## 1. Эстетическое направление
-**«US Freight Compliance Broadsheet / Editorial Industrialism»** (в духе Ramp, Mercury, Financial Times, Stripe Docs) — строгий, вызывающий мгновенное доверие американского брокера инструмент проверки, **без** тёмного крипто-градиентного hero и **без** шаблонных AI-карточек.
+---
 
-## 2. Токены цвета (Strict Palette)
-- `--bg-canvas: #F8F7F4` (тёплая архитектурная бумага — основной фон страниц)
-- `--bg-surface: #FFFFFF` (рабочие таблицы, панели отчётов, инпуты)
-- `--bg-subtle: #F0EEE8` (вторичные секции, заголовки таблиц, hover-строки)
-- `--bg-terminal: #12151A` (ТОЛЬКО для блоков `curl` / JSON-кода и верхней тонкой статус-ленты)
-- `--ink-primary: #111315` (заголовки и основной текст)
-- `--ink-secondary: #4B515A` (описания, пояснения)
-- `--ink-muted: #6C727D` (подписи, метки, метаданные)
-- `--rule: #DFDDD5` (1px конструктивные линии-разделители)
-- `--rule-strong: #C5C1B6` (акцентные линии таблиц и инпутов)
-- `--accent: #0F5132` (глубокий функциональный forest-green — основная кнопка действия и активный акцент)
-- `--accent-hover: #0B3D26`
-- `--accent-soft: #E8F3EC`
-- Семантические статусы риска (строго с контрастом ≥ 4.5:1):
-  - `LOW`: текст `#14532D`, фон `#DCFCE7`, линия `#86EFAC`
-  - `MODERATE`: текст `#92400E`, фон `#FEF3C7`, линия `#FCD34D`
-  - `HIGH`: текст `#9A3412`, фон `#FFEDD5`, линия `#FDBA74`
-  - `CRITICAL`: текст `#991B1B`, фон `#FEE2E2`, линия `#FCA5A5`
+## 1. Core Transformation Goals (v2 → v3)
 
-## 3. Типографика (Self-Hosted WOFF2 в `app/static/fonts/` для строгого CSP `default-src 'self'`)
-- **Display (`h1`, `h2`):** `Newsreader` (Variable/600, `letter-spacing: -0.025em`, `line-height: 1.08`) с надёжным fallback `Georgia, "Times New Roman", serif`.
-- **UI Body:** `IBM Plex Sans` (400, 500, 600) с fallback `-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`.
-- **Tabular / Code / USDOT:** `IBM Plex Mono` (400, 500, 600) + `font-variant-numeric: tabular-nums` на всех цифрах, USDOT, датах, пробеге и скоринге.
+1. **Cut visible landing-page copy by ~55%** (target **≤ 280 visible words** on `/` before expanding drawers). Replace prose paragraphs and the massive 12-row documentation wall with crisp scannable UI, icons, and progressive disclosure.
+2. **Make the Hero genuinely ALIVE (Interactive Risk Sandbox):**
+   - Right column is a floating, elevated interactive product widget with **3 clickable live scenarios** + an **animated semi-circular SVG risk gauge** + live `/api/v1/carrier/{dot}` preview capability!
+3. **Software-Native Typography & Tactile Depth:**
+   - Replace the newspaper serif (`Newsreader`) with self-hosted **`Plus Jakarta Sans` (500, 600, 700, 800, SIL OFL)** for modern software display headings & bold KPI figures, paired with **`IBM Plex Sans` (400, 500, 600)** for crisp UI text and **`IBM Plex Mono` (400, 500, 600)** (`tabular-nums`) for USDOT numbers, scores, rule codes, and API code.
+   - Keep `app/static/fonts/ibm-plex-sans-latin-400-normal.woff2` (asserted by tests) and remove unused Newsreader files only if not referenced anywhere.
+   - Replace flat beige parchment (`#F8F7F4`) with crisp clean software surfaces (`#FFFFFF` / `#F7F8FA`), a subtle Hero technical dot-grid (`rgba(15,23,42,0.06)` masked radially), layered directional shadows (`0 1px 2px rgba(15,23,42,.05), 0 14px 36px -10px rgba(15,23,42,.12), 0 0 0 1px rgba(15,23,42,.06)`), and a **high-contrast dark interactive API showcase band (`#0B1117`)** to create real visual drama and rhythm!
+4. **Kowalski / Freiberg Micro-Interactions (Zero Inline JS/Styles — Strict CSP!):**
+   - Buttons: subtle `:active { transform: scale(0.98); }` with `160ms cubic-bezier(0.22, 1, 0.36, 1)`.
+   - Hero Sandbox: clicking scenario pills smoothly animates the SVG gauge arc (`stroke-dashoffset` SVG presentation attribute — CSP safe!), rolls the score numeral (`80` ↔ `0` ↔ `90`), swaps rule bars with crisp staggered fade-slide, and updates the verdict strip.
+   - API Playground (dark section): clickable **`cURL` | `Python` | `JSON`** tabs, **`Copy`** → **`Copied ✓`** feedback, AND a real **`▶ Run Live`** button that calls `GET /api/v1/carrier/264184`, measures live latency (`ms`), and displays the real FMCSA JSON payload right inside the dark terminal!
+   - Press `/` anywhere outside an input to focus the Hero USDOT search bar (subtle `/` keycap hint inside the search input).
+   - Gentle scroll-reveal via `IntersectionObserver` (`prefers-reduced-motion` respected; visible immediately if JS disabled).
 
-## 4. Ключевые UX/CRO-изменения для `carriershield-fmcsa`
-1. **Компактная светлая шапка (Desktop + Mobile):**
-   - 1px нижняя линия `#DFDDD5`, фон `#F8F7F4`.
-   - На мобильном `<640px`: одна компактная строка (`≤ 56px`) с логотипом слева + кнопкой `Pro ($49)` справа, а 3 текстовые ссылки (`Lookup`, `Batch`, `API Docs`) — в аккуратной горизонтальной полоске под ним (никакого 200px вертикального стека!).
-2. **Асимметричный Hero (56% / 44%) на главной (`index.html`):**
-   - **Слева:** строгий редакционный заголовок *«Verify a U.S. carrier before you sign the rate confirmation.»* + конкретный подзаголовок без ИИ-штампов + единая строгая панель поиска (USDOT / Name + State + `Screen Carrier`) + 3 компактные строчные ссылки-примеры (`264184 Schneider`, `239039 FedEx Freight`, `80806 J.B. Hunt`) + строка микро-доверия (*«Free instant lookup · No login · Direct US DOT / FMCSA az4n-8mr2»*).
-   - **Справа (Live/Synthetic Specimen — главный конверсионный триггер!):** реалистичный, чётко промаркированный образец тревожного отчёта **`SYNTHETIC EXAMPLE · NOT A REAL CARRIER`** (`USDOT 0000000 — DEMO FREIGHT BROKERAGE RISK SPECIMEN`, **`80 / 100 · HIGH RISK`**) с 4 реальными правилами в компактном виде (`ZERO_POWER_UNITS +25`, `RECENT_RECORD_AGE +25`, `MCS150_OVERDUE +18`, `FREE_WEBMAIL +8`, `PO_BOX_ADDRESS +10` — с подписью почему брокер остановил бы отгрузку).
-3. **Замена 3 одинаковых AI-карточек на «Редакционный реестр правил» (Ruled Ledger):**
-   - Вместо 3 одинаковых `rounded-2xl` карточек — чёткая двухколоночная секция: слева краткое объяснение детерминированной модели (0–100, без чёрного ящика), справа — структурированный **реестр всех 7 правил** с `1px` линиями, моноширинными кодами (`+45`, `+25`, `+18`, `-8`) и чёткими формулировками.
-4. **Секция Сравнения + REST API (без белых дыр на тёмном фоне!):**
-   - Слева — строгая печатная таблица сравнения `CarrierShield Pro ($49/mo)` vs `Carrier411 ($149–$249/mo)`.
-   - Справа — чистый блок `Batch Screener & Developer API` в **светлой** рамке с аккуратным **тёмным терминалом (`#12151A`) только для самой команды `curl`**, полностью читаемой без обрезки (с кнопкой `Copy` и переносом строк), плюс 2 скромные мета-метрики в тон холста (`JSON · CSV · SSR` и `12h FMCSA Cache`).
-5. **Конверсионная форма Pro Early Access:**
-   - Чёткий блок **«What happens next»** (3 пронумерованных шага) + микро-доверие под кнопкой (*«No credit card · No spam · Early access for freight brokerages & TMS teams»*) + честная пометка, что автоматические алерты отзыва страховок и 500-carrier батчи выдаются в Pro Early Access.
-6. **Страница `/carrier/{dot_number}` (pSEO) и `/batch`:**
-   - Перевести на единую светлую editorial-industrial палитру (верхний блок отчёта — чёткий белый/бумажный бланк с крупным табличным индикатором риска справа, 1px линиями, отличной читаемостью для печати/PDF, и встроенным блоком Watchlist внизу).
-   - На `/batch`: синхронизировать `placeholder` и `curl`-пример с публичными Fortune-500 USDOT (`264184`, `239039`, `80806`, `21800`) — убрать старые `5841326` и `223009`!
+---
 
-## 5. Проверка перед сдачей
-Обязательно пройти **4-шаговый визуальный цикл** (headless Chromium на `1440×900`, `1440×2400`, `/carrier/264184`, `/batch` и `390×844` mobile → открыть все PNG через `Read` → исправить все дефекты → прогнать `.venv/bin/pytest -v`).
+## 2. Exact Design Tokens
+
+- **Light Surfaces:** `--bg: #F7F8FA`, `--surface: #FFFFFF`, `--surface-muted: #F1F5F9`, `--border: #E2E8F0`, `--border-strong: #CBD5E1`
+- **Dark Showcase Band:** `--dark-bg: #0B1117`, `--dark-surface: #111923`, `--dark-border: rgba(255,255,255,0.09)`, `--dark-ink: #F8FAFC`, `--dark-muted: #94A3B8`
+- **Ink:** `--ink: #0F172A`, `--ink-2: #475569`, `--ink-muted: #64748B`
+- **Brand Accent:** `--accent: #059669`, `--accent-hover: #047857`, `--accent-soft: #ECFDF5`, `--accent-border: #A7F3D0`
+- **Semantic Risk Tiers:**
+  - `LOW` (`0–24`): `#059669` / tint `#ECFDF5`
+  - `MODERATE` (`25–44`): `#D97706` / tint `#FFFBEB`
+  - `HIGH` (`45–69`): `#EA580C` / tint `#FFF7ED`
+  - `CRITICAL` (`70–100`): `#DC2626` / tint `#FEF2F2`
+- **Radii:** `--r-sm: 6px`, `--r-md: 10px`, `--r-lg: 14px`, `--r-pill: 999px`
+
+---
+
+## 3. Exact Section Blueprint (`index.html` — Target ≤ 280 Visible Words!)
+
+### Header (`base.html`)
+- Sticky clean translucent white bar (`backdrop-filter: blur(10px)`, `rgba(255,255,255,0.88)`, `1px solid #E2E8F0`), height `60px` desktop (`56px` top row + compact `38px` nav strip on `<640px`).
+- Crisp geometric inline SVG shield mark + `CarrierShield` + subtle `by VelaGrid` tag.
+- Nav: `Lookup`, `Batch Screener`, `API Docs` + tactile emerald CTA `Pro · $49/mo`.
+
+### Section 1: Hero (50/50 split on subtle dot-grid backdrop)
+- **Left:**
+  - Live status pill with gentle pulsing emerald dot (`@keyframes pulse`): `Live FMCSA Census · az4n-8mr2`
+  - `H1` (**6 words**, `Plus Jakarta Sans` 800, ~52px desktop, `-0.035em` tracking): **`Catch fake carriers before tendering freight.`**
+  - Subhead (**11 words**): `Instant USDOT check and deterministic 0–100 double-brokering risk score.`
+  - Elevated unified search bar (`action="/search"`): USDOT/name input with `/` kbd hint + compact state `<select>` + emerald `Screen` button.
+  - Interactive Quick-Try chips (`264184 Schneider`, `239039 FedEx`, `80806 J.B. Hunt`) — clicking navigates to `/carrier/{dot}` (keeps all links real & SEO-crawlable!).
+  - 3 tiny inline-SVG trust ticks: `Free lookup` · `No login` · `Direct DOT data`.
+- **Right — Interactive Risk Sandbox (`data-sandbox`):**
+  - Elevated floating app card with crisp top toolbar containing **3 interactive scenario tabs** (`role="tablist"`):
+    1. **`Shell Alert · 80`** (active default, SSR-rendered!):
+       - Badge: `SYNTHETIC EXAMPLE · NOT A REAL CARRIER`
+       - Title: `Demo Freight Risk Specimen` (`USDOT 0000000 · Active · 41d · 0 trucks`)
+       - Animated semi-circular SVG Risk Gauge showing `80 / 100` (`CRITICAL RISK`, crimson arc)
+       - Compact visual rule bars with real `risk_engine.py` codes summing strictly to `80`:
+         - `ZERO_POWER_UNITS` (`+25`) · `NEW_AUTHORITY_90D` (`+25`) · `MISSING_MCS150` (`+12`) · `ADDRESS_OR_PHONE_GAP` (`+10`) · `FREE_WEBMAIL_DOMAIN` (`+8`)
+       - Action bar: crimson alert dot + **`Hold load — verify COI & FMCSA phone directly.`**
+    2. **`Schneider · 0`** (`USDOT 264184 · REAL CARRIER`):
+       - Smoothly sweeps SVG arc down to `0 / 100` (`LOW RISK`, emerald!), shows `9,866 power units · 41y active`, green credit chips `ESTABLISHED_AUTHORITY (−8)` & `LARGE_STABLE_FLEET (−6)`, and live link **`Open full dossier →`** (`/carrier/264184`).
+       - Even better: clicking can optionally fetch `/api/v1/carrier/264184` (with clean instant fallback to embedded verified snapshot so it's instantaneous and works offline too!).
+    3. **`Out of Service · 90`** (`SYNTHETIC EXAMPLE · NOT A REAL CARRIER`):
+       - Sweeps SVG arc to `90 / 100` (`CRITICAL RISK`), shows exact `risk_engine.py` codes: `INACTIVE_STATUS (+45)` + `UNSATISFACTORY_SAFETY_RATING (+45)` = `90`! Action bar: **`Do not tender — operating authority inactive.`**
+
+### Section 2: Interactive Signal Explorer + Expandable Audit Drawer (`#methodology`)
+- Tight header: **`Four signals. Every point explained.`** + 1-line subhead: `Deterministic rules from public FMCSA filings—never a black-box score.`
+- **4 tactile interactive signal cards** (2×2 or 4-col clean grid with inline SVG icons, compact weight pills, ZERO prose walls):
+  1. **Authority** (`+45` Inactive · `+25` <90d · `−8` 3y+)
+  2. **Fleet** (`+25` 0 units · `+15` >4 drivers/unit · `−6` 10+ units)
+  3. **Filings** (`+18` MCS-150 >24m · `+12` Missing)
+  4. **Contact** (`+10` PO Box / no phone · `+8` Free webmail)
+- Directly below: sleek `<details class="rules-drawer">` toggle button **`Inspect all 12 scoring rules & tier thresholds`** (closed by default! Opens cleanly to show the full auditable 12-rule table + 4 tier badges for compliance auditors without bloating the resting landing page!).
+
+### Section 3: High-Contrast Dark Interactive API & Batch Playground (`#api-playground`)
+- Full-width rich dark band (`#0B1117`) with subtle top/bottom hairline borders — creates awesome visual contrast and makes developers smile!
+- **Left (42%):**
+  - Eyebrow: `AUTOMATION & BATCH`
+  - Headline: **`Screen 1 carrier or 500 via API.`**
+  - Short line: `Drop carrier checks into your TMS, Slack bot, or onboarding queue.`
+  - 3 crisp dark stat pills: `20 free / 500 Pro` · `JSON & CSV` · `OpenAPI 3.1`
+  - Buttons: emerald `Open Batch Screener →` (`/batch`) + ghost `API Docs` (`/docs`).
+- **Right (58%) — Interactive Terminal Explorer:**
+  - Crisp macOS/app terminal chrome with **3 tabs**: **`cURL`** · **`Python`** · **`Live JSON`** + right-side **`▶ Run Live`** button & **`Copy`** button (with animated `Copied ✓` state).
+  - Clicking **`▶ Run Live`** calls real `GET /api/v1/carrier/264184`, switches to **`Live JSON`** tab, displays `200 OK · XXms` emerald latency badge, and pretty-prints the real live JSON response (`dot_number`, `legal_name`, `status`, `power_units`, `risk.score`, `risk.level`, `risk.factors`)! (Graceful error state if offline.)
+
+### Section 4: Compact Pricing Comparison + Pro Early Access (`#pricing` & `#pro-access`)
+- **2-column balanced layout** (no vertical sprawl!):
+  - **Left:** Tight 5-row comparison table (`CarrierShield Pro $49/mo` highlighted cleanly in emerald tint vs `Carrier411 $149–$249/mo`) — concise 2–4 word cells (`Free, no login`, `Every rule shown`, `20 free · 500 Pro`, `Included REST API`, `Cancel anytime`).
+  - **Right:** Tactile elevated **Pro Early Access** card (`#pro-access`):
+    - Compact 3-step horizontal chip strip: `1. Email` → `2. Reply <24h` → `3. Activate`
+    - Form (keeps exact field names `email`, `company`, `monthly_volume`, `website` honeypot, `data-lead-form` hook, `POST /api/v1/leads`)
+    - Full-width emerald button `Request Pro Access` + crisp micro-trust line: `No card · Direct FMCSA data · Cancel anytime`.
+- Compact 1-line verification disclaimer + sleek footer.
+
+---
+
+## 4. Inner Pages (`carrier.html`, `batch.html`, `search.html`, `privacy.html`, `terms.html`, `error.html`)
+- **`carrier.html`:** Upgrade the score display into a crisp **SVG semi-circular Risk Arc Gauge** (color-coded by risk tier, with tabular numeral), crisp elevated KPI tiles (`Power Units`, `Drivers`, `Authority Added`, `MCS-150 Updated`), clean `Plus Jakarta Sans` headings, structured 2-column ledger, cargo chips, and emerald-accent Watchlist form. Preserve `@media print` cleanliness and ALL existing data fields, JSON-LD, Export JSON, and Watchlist hooks.
+- **`batch.html`:** Clean split layout with elevated form card on left and dark interactive batch curl panel (with working Copy button) + limit chips on right. Keep `data-batch-form`, `data-sample-batch`, `data-export-csv`, and exact CSV injection sanitization intact!
+- **`search.html`, `privacy.html`, `terms.html`, `error.html`:** Cleanly inherit the new v3 tokens, typography, and tactile surfaces.
+
+---
+
+## 5. Strict Engineering & Security Invariants (DO NOT BREAK)
+- Keep `STRICT_CSP` (`default-src 'self'; script-src 'self'; style-src 'self'`), ZERO inline `<script>`, ZERO inline `style="..."` attributes (use CSS classes or SVG presentation attributes like `stroke-dashoffset`!).
+- Keep `static_url()` SHA-256 cache-busting and `Cache-Control` headers intact in `app/main.py` and `app/templates/base.html`.
+- Keep ALL 77 existing pytest assertions passing (check `test_app.py` and `test_audit_regressions.py` before editing).
+- Keep all fonts self-hosted in `app/static/fonts/` with SIL OFL license files.
+- **Playwright / Chromium QA required before `worker_done`:** verify visible word count on `/` ≤ 320, `console.error == 0`, `overflow-x == 0`, test clicking Hero Sandbox tabs (`Shell Alert 80` → `Schneider 0` → `Out of Service 90`), test clicking API tabs & `▶ Run Live`, inspect ALL screenshots via `Read`, then delete temporary screenshot files before finishing.

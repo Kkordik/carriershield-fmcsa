@@ -4,50 +4,45 @@
 {% block description %}Search U.S. DOT / FMCSA registered trucking carriers by legal name, DBA, state, or USDOT number with instant double-brokering risk scores.{% endblock %}
 
 {% block content %}
-<section class="page-head">
+<section class="page-head page-head-grid">
   <div class="container">
-    <span class="eyebrow">FMCSA carrier search</span>
-    <h1>Find a carrier by USDOT number or name.</h1>
-    <form action="/search" method="get" class="search-form mt-24" role="search" aria-label="Search FMCSA carriers">
-      <input
-        type="text"
-        name="q"
-        class="search-input"
-        value="{{ query or '' }}"
-        placeholder="USDOT number or carrier legal name"
-        required
-        minlength="2"
-        maxlength="80"
-        autocomplete="off"
-        aria-label="USDOT number or carrier name"
-      >
+    <span class="eyebrow">Carrier search</span>
+    <h1>Find a carrier by USDOT or name.</h1>
+    <form action="/search" method="get" class="search-bar" role="search" aria-label="Search FMCSA carriers">
+      <label class="search-field">
+        <svg class="icon search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+        <input type="text" name="q" class="search-input" data-search-input value="{{ query or '' }}" placeholder="USDOT number or carrier name" required minlength="2" maxlength="80" autocomplete="off" aria-label="USDOT number or carrier name" aria-keyshortcuts="/">
+        <kbd class="kbd" aria-hidden="true">/</kbd>
+      </label>
       <select name="state" class="search-state" aria-label="State filter">
         <option value="">All states</option>
         {% for st in us_states %}
         <option value="{{ st }}" {% if state == st %}selected{% endif %}>{{ st }}</option>
         {% endfor %}
       </select>
-      <button type="submit" class="btn btn-primary">Search</button>
+      <button type="submit" class="btn btn-primary search-btn">Search</button>
     </form>
   </div>
 </section>
 
-<section class="section section-tight section-flush">
+<section class="section section-tight">
   <div class="container">
     {% if error_message %}
     <div class="alert alert-error">{{ error_message }}</div>
     {% endif %}
 
     {% if search_response %}
-    <div class="dossier-section">
-      <div class="section-head">
-        <h2>{{ search_response.count }} Carrier{{ "" if search_response.count == 1 else "s" }} Matching “{{ search_response.query }}”{% if search_response.state %} in {{ search_response.state }}{% endif %}</h2>
-        <p>Open any USDOT number for the complete FMCSA safety, authority, and double-brokering risk breakdown.</p>
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>{{ search_response.count }} carrier{{ "" if search_response.count == 1 else "s" }} matching “{{ search_response.query }}”{% if search_response.state %} in {{ search_response.state }}{% endif %}</h2>
+          <p class="section-sub">Open any USDOT for the full risk breakdown.</p>
+        </div>
       </div>
 
       {% if search_response.results %}
       <div class="table-wrap">
-        <table class="rule-table">
+        <table class="data-table">
           <thead>
             <tr>
               <th>USDOT</th>
@@ -84,7 +79,7 @@
         </table>
       </div>
       {% else %}
-      <div class="alert alert-warn">No carriers matched that query. Try searching by exact USDOT number or shortening the company name prefix.</div>
+      <div class="alert alert-warn">No carriers matched. Try the exact USDOT number or a shorter name prefix.</div>
       {% endif %}
     </div>
     {% endif %}

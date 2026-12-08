@@ -4,27 +4,28 @@
 {% block description %}Paste up to 20 USDOT numbers for instant FMCSA compliance and double-brokering risk screening with one-click CSV export.{% endblock %}
 
 {% block content %}
-<section class="page-head">
+<section class="page-head page-head-grid">
   <div class="container">
-    <span class="eyebrow">Batch USDOT screener · up to 20 carriers per run</span>
-    <h1>Screen a list of carriers and export the results as CSV.</h1>
-    <p class="page-lead">
-      Paste up to 20 USDOT numbers, one per line or separated by commas or spaces. Each row shows operating status, authority age, fleet size, MCS-150 filing date and the risk score with its top rules.
-    </p>
+    <span class="eyebrow">Batch screener</span>
+    <h1>Screen 20 carriers in one run.</h1>
+    <p class="page-lead">Paste USDOT numbers. Get status, fleet, filings and risk score — export as CSV.</p>
   </div>
 </section>
 
-<section class="section section-tight section-flush">
+<section class="section section-tight">
   <div class="container">
-    <div class="split batch-split">
-      <div class="panel">
+    <div class="batch-grid">
+      <div class="form-card">
         {% if error_message %}
-        <div class="alert alert-error mb-16">{{ error_message }}</div>
+        <div class="alert alert-error">{{ error_message }}</div>
         {% endif %}
 
-        <form action="/batch" method="post" class="form-stack">
+        <form action="/batch" method="post" class="form-stack" data-batch-form>
           <div class="field">
-            <label for="batch-dots">USDOT numbers (max 20, digits only)</label>
+            <div class="field-row">
+              <label for="batch-dots">USDOT numbers</label>
+              <span class="limit-pills"><span class="limit-pill">Free · <span class="mono">20</span>/run</span><span class="limit-pill limit-pill-pro">Pro · <span class="mono">500</span>/run</span></span>
+            </div>
             <textarea
               id="batch-dots"
               name="dot_numbers"
@@ -32,57 +33,56 @@
               placeholder="264184&#10;239039&#10;80806&#10;21800"
               required
             >{{ raw_input or "" }}</textarea>
+            <p class="field-hint">One per line, or separated by commas or spaces.</p>
           </div>
           <div class="action-row">
-            <button type="submit" class="btn btn-primary">Run Batch Risk Screening</button>
-            <button type="button" class="btn btn-secondary" data-load-batch-sample>Load sample USDOTs</button>
+            <button type="submit" class="btn btn-primary">Run Batch Screening</button>
+            <button type="button" class="btn btn-secondary" data-load-batch-sample data-sample-batch>Load sample</button>
           </div>
         </form>
       </div>
 
-      <div class="api-panel batch-api">
-        <span class="eyebrow">Automate it</span>
-        <h2>Same batch over the REST API</h2>
-        <p class="muted">POST up to 20 USDOT numbers to <span class="mono">/api/v1/batch</span> and get the full JSON risk breakdown for each carrier.</p>
-        <div class="terminal">
-          <div class="terminal-bar">
-            <span>Shell · batch request</span>
-            <button type="button" class="copy-btn" data-copy-target="#curl-batch" hidden>Copy</button>
+      <div class="terminal terminal-compact">
+        <div class="term-bar">
+          <span class="term-title"><span class="term-method">POST</span> <span class="mono">/api/v1/batch</span></span>
+          <div class="term-actions">
+            <button type="button" class="term-btn" data-copy-target="#curl-batch" hidden>Copy</button>
           </div>
-          <pre class="code-block" id="curl-batch">curl -s -X POST {{ public_base_url }}/api/v1/batch \
-  -H "Content-Type: application/json" \
-  -d '{"dot_numbers": ["264184", "239039", "80806", "21800"]}'</pre>
         </div>
-        <div class="meta-cells">
-          <div class="meta-cell">
-            <div class="metric-label">Free limit</div>
-            <div class="metric-value">20 USDOTs / run</div>
-          </div>
-          <div class="meta-cell">
-            <div class="metric-label">Pro limit</div>
-            <div class="metric-value">500 USDOTs / run</div>
-          </div>
+        <pre class="term-pane" id="curl-batch"><span class="tok-prompt">$</span> <span class="tok-cmd">curl</span> -s -X POST <span class="tok-str">{{ public_base_url }}/api/v1/batch</span> \
+    -H <span class="tok-str">"Content-Type: application/json"</span> \
+    -d <span class="tok-str">'{"dot_numbers": ["264184", "239039", "80806", "21800"]}'</span><span class="tok-out">
+
+<span class="tok-dim">{</span>
+  <span class="tok-key">"requested"</span>: <span class="tok-num">4</span>, <span class="tok-key">"found"</span>: <span class="tok-num">4</span>,
+  <span class="tok-key">"results"</span>: [{ <span class="tok-key">"risk"</span>: { <span class="tok-key">"score"</span>: <span class="tok-num">0</span>, <span class="tok-key">"level"</span>: <span class="tok-str">"LOW"</span> }, <span class="tok-dim">…</span> }]
+<span class="tok-dim">}</span></span></pre>
+        <div class="term-foot">
+          <span class="term-note">Same rules, full JSON breakdown per carrier.</span>
+          <a href="/docs" class="term-link">OpenAPI docs →</a>
         </div>
       </div>
     </div>
 
     {% if batch_response %}
-    <div class="panel mt-24">
+    <div class="panel results-panel">
       <div class="panel-head">
         <div>
-          <h2>Screening results ({{ batch_response.found }} of {{ batch_response.requested }} Found)</h2>
+          <h2>Results <span class="count-chip mono">{{ batch_response.found }}/{{ batch_response.requested }}</span></h2>
           {% if batch_response.not_found %}
           <p class="muted small">Not found in FMCSA records: <span class="mono">{{ batch_response.not_found | join(", ") }}</span></p>
           {% endif %}
         </div>
         {% if batch_response.results %}
-        <button type="button" class="btn btn-primary btn-sm" data-download-csv>Download CSV</button>
+        <button type="button" class="btn btn-primary btn-sm" data-download-csv data-export-csv>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>Download CSV
+        </button>
         {% endif %}
       </div>
 
       {% if batch_response.results %}
       <div class="table-wrap">
-        <table id="batch-results-table" class="rule-table">
+        <table id="batch-results-table" class="data-table">
           <thead>
             <tr>
               <th>USDOT</th>
@@ -122,7 +122,7 @@
               <td class="small" data-csv="{% for f in item.risk.factors %}{{ f.code }}({{ f.points }}){% if not loop.last %}; {% endif %}{% endfor %}">
                 {% if item.risk.factors %}
                   {% for f in item.risk.factors[:3] %}
-                    <span class="mono">{{ f.code }}</span>{% if not loop.last %}, {% endif %}
+                    <span class="mono code-chip">{{ f.code }}</span>
                   {% endfor %}
                 {% else %}
                   Clean
@@ -134,11 +134,10 @@
         </table>
       </div>
       {% else %}
-      <div class="alert alert-warn mt-16">None of the provided USDOT numbers matched an FMCSA record.</div>
+      <div class="alert alert-warn">None of the provided USDOT numbers matched an FMCSA record.</div>
       {% endif %}
     </div>
     {% endif %}
-
 
     <div class="disclaimer-box">
       <strong>Verification disclaimer:</strong> {{ disclaimer }}
