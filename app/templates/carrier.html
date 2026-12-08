@@ -11,109 +11,113 @@
 {% endblock %}
 
 {% block content %}
-<section class="carrier-hero">
-  <div class="container carrier-hero-grid">
-    <div>
-      <div class="carrier-kicker">
-        <span class="mono">USDOT {{ carrier.dot_number }}</span>
-        {% if carrier.docket_number %}
-        <span>·</span>
-        <span class="mono">{{ carrier.docket_number }}</span>
-        {% endif %}
-        {% if carrier.status_code == "A" %}
-        <span class="badge badge-active">FMCSA Active</span>
-        {% else %}
-        <span class="badge badge-inactive">Status: {{ carrier.status_label }}</span>
-        {% endif %}
-        {% if carrier.hm_ind %}
-        <span class="badge badge-moderate">HazMat Authorized</span>
-        {% endif %}
+<section class="dossier-head">
+  <div class="container">
+    <article class="sheet">
+      <div class="sheet-top">
+        <span>Carrier dossier · FMCSA census record</span>
+        <span>{% if fetched_at %}Synced <span class="mono">{{ fetched_at[:19] }}Z</span> · {{ "Cached" if cached else "Live FMCSA" }}{% if stale %} · Stale fallback{% endif %}{% else %}Source: dataset az4n-8mr2{% endif %}</span>
       </div>
 
-      <h1 class="carrier-title">{{ carrier.legal_name }}</h1>
-      {% if carrier.dba_name %}
-      <div class="carrier-dba">DBA: {{ carrier.dba_name }}</div>
-      {% endif %}
+      <div class="sheet-body">
+        <div class="sheet-identity">
+          <div class="carrier-kicker">
+            <span class="mono">USDOT {{ carrier.dot_number }}</span>
+            {% if carrier.docket_number %}
+            <span aria-hidden="true">·</span>
+            <span class="mono">{{ carrier.docket_number }}</span>
+            {% endif %}
+            {% if carrier.status_code == "A" %}
+            <span class="badge badge-active">FMCSA Active</span>
+            {% else %}
+            <span class="badge badge-inactive">Status: {{ carrier.status_label }}</span>
+            {% endif %}
+            {% if carrier.hm_ind %}
+            <span class="badge badge-moderate">HazMat</span>
+            {% endif %}
+          </div>
 
-      <div class="small">
-        {% if carrier.phy_city or carrier.phy_state %}
-        {{ carrier.phy_city or "" }}{% if carrier.phy_city and carrier.phy_state %}, {% endif %}{{ carrier.phy_state or "" }} {{ carrier.phy_zip or "" }}
-        {% else %}
-        Physical location not listed on FMCSA record
-        {% endif %}
-        {% if fetched_at %}
-        · Synced <span class="mono">{{ fetched_at[:19] }}Z</span> ({{ "Cached" if cached else "Live FMCSA" }}{% if stale %} · Stale Fallback{% endif %})
-        {% endif %}
+          <h1 class="carrier-title">{{ carrier.legal_name }}</h1>
+          {% if carrier.dba_name %}
+          <div class="carrier-dba">DBA {{ carrier.dba_name }}</div>
+          {% endif %}
+
+          <div class="carrier-loc">
+            {% if carrier.phy_city or carrier.phy_state %}
+            {{ carrier.phy_city or "" }}{% if carrier.phy_city and carrier.phy_state %}, {% endif %}{{ carrier.phy_state or "" }} {{ carrier.phy_zip or "" }}
+            {% else %}
+            Physical location not listed on FMCSA record
+            {% endif %}
+            {% if carrier.carrier_operation_label %} · {{ carrier.carrier_operation_label }}{% endif %}
+          </div>
+
+          <div class="action-row">
+            <a href="/api/v1/carrier/{{ carrier.dot_number }}" download="usdot-{{ carrier.dot_number }}.json" class="btn btn-primary btn-sm">Export JSON</a>
+            <a href="/batch" class="btn btn-secondary btn-sm">Run Batch Check</a>
+            <a href="/" class="btn btn-secondary btn-sm">Look Up Another USDOT</a>
+          </div>
+        </div>
+
+        <div class="risk-card">
+          <div class="metric-label">Double-brokering &amp; compliance risk</div>
+          <div class="risk-score-row">
+            <div class="risk-number level-{{ risk.level | lower }}">{{ risk.score }}<span class="risk-scale"> / 100</span></div>
+            <span class="badge badge-{{ risk.level | lower }}">{{ risk.level }} RISK</span>
+          </div>
+          <progress class="risk-meter level-{{ risk.level | lower }}" value="{{ risk.score }}" max="100" aria-label="Risk score {{ risk.score }} out of 100"></progress>
+          <div class="meter-scale" aria-hidden="true"><span>0</span><span>25</span><span>45</span><span>70</span><span>100</span></div>
+          <p class="risk-summary">{{ risk.summary }}</p>
+        </div>
       </div>
 
-      <div class="action-row">
-        <a href="/api/v1/carrier/{{ carrier.dot_number }}" download="usdot-{{ carrier.dot_number }}.json" class="btn btn-primary btn-sm">Export JSON</a>
-        <a href="/batch" class="btn btn-dark btn-sm">Run Batch Check</a>
-        <a href="/" class="btn btn-dark btn-sm">Lookup Another USDOT</a>
+      <div class="fact-strip">
+        <div class="fact">
+          <div class="metric-label">Power units</div>
+          <div class="metric-value">{{ "{:,}".format(carrier.power_units) }}</div>
+        </div>
+        <div class="fact">
+          <div class="metric-label">Total drivers</div>
+          <div class="metric-value">{{ "{:,}".format(carrier.total_drivers) }}</div>
+        </div>
+        <div class="fact">
+          <div class="metric-label">Authority added</div>
+          <div class="metric-value">{{ carrier.add_date or "N/A" }}</div>
+        </div>
+        <div class="fact">
+          <div class="metric-label">MCS-150 updated</div>
+          <div class="metric-value">{{ carrier.mcs150_date or "Missing" }}</div>
+        </div>
       </div>
-    </div>
-
-    <div class="risk-card">
-      <div class="metric-label">Double-Brokering &amp; Compliance Risk</div>
-      <div class="risk-score-row">
-        <div class="risk-number mono">{{ risk.score }}<span class="risk-scale">/100</span></div>
-        <span class="badge badge-{{ risk.level | lower }}">{{ risk.level }} RISK</span>
-      </div>
-      <progress class="risk-meter level-{{ risk.level | lower }}" value="{{ risk.score }}" max="100" aria-label="Risk score {{ risk.score }} out of 100"></progress>
-      <p class="risk-summary">{{ risk.summary }}</p>
-    </div>
+    </article>
   </div>
 </section>
 
-<section class="section section-tight">
+<section class="section section-tight section-flush">
   <div class="container">
-    <div class="grid-4 mb-16">
-      <div class="metric-tile">
-        <div class="metric-label">Power Units</div>
-        <div class="metric-value mono">{{ "{:,}".format(carrier.power_units) }}</div>
-      </div>
-      <div class="metric-tile">
-        <div class="metric-label">Total Drivers</div>
-        <div class="metric-value mono">{{ "{:,}".format(carrier.total_drivers) }}</div>
-      </div>
-      <div class="metric-tile">
-        <div class="metric-label">Authority Added</div>
-        <div class="metric-value mono">{{ carrier.add_date or "N/A" }}</div>
-      </div>
-      <div class="metric-tile">
-        <div class="metric-label">MCS-150 Updated</div>
-        <div class="metric-value mono">{{ carrier.mcs150_date or "Missing" }}</div>
-      </div>
-    </div>
-
-    <div class="card mb-16">
-      <div class="section-header">
-        <h2>Risk Score Breakdown</h2>
-        <p>Every triggered factor and compliance credit contributing to the {{ risk.score }}/100 ({{ risk.level }}) rating.</p>
-      </div>
+    <div class="dossier-section">
+      <h2>Risk score breakdown</h2>
+      <p class="section-sub">Every rule that fired on this record and its effect on the {{ risk.score }}/100 ({{ risk.level }}) rating.</p>
       {% if risk.factors %}
       <div class="table-wrap">
-        <table>
+        <table class="rule-table factor-table">
           <thead>
             <tr>
-              <th>Rule Code</th>
+              <th>Rule code</th>
               <th>Severity</th>
-              <th>Impact</th>
-              <th>Signal &amp; Explanation</th>
+              <th>Signal &amp; explanation</th>
+              <th class="impact">Impact</th>
             </tr>
           </thead>
           <tbody>
             {% for factor in risk.factors %}
             <tr>
-              <td class="mono small">{{ factor.code }}</td>
+              <td class="code">{{ factor.code }}</td>
               <td><span class="badge badge-{{ factor.severity }}">{{ factor.severity }}</span></td>
-              <td class="mono {% if factor.points > 0 %}points-pos{% elif factor.points < 0 %}points-neg{% else %}points-zero{% endif %}">
-                {% if factor.points > 0 %}+{{ factor.points }}{% else %}{{ factor.points }}{% endif %}
-              </td>
               <td>
                 <strong>{{ factor.label }}</strong>
-                <div class="muted small">{{ factor.detail }}</div>
+                <div class="factor-detail">{{ factor.detail }}</div>
               </td>
+              <td class="impact {% if factor.points > 0 %}points-pos{% elif factor.points < 0 %}points-neg{% else %}points-zero{% endif %}">{% if factor.points > 0 %}+{{ factor.points }}{% else %}{{ factor.points }}{% endif %}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -124,55 +128,51 @@
       {% endif %}
     </div>
 
-    <div class="grid-2 mb-16">
-      <div class="card">
-        <h3>FMCSA Authority &amp; Identity</h3>
-        <div class="table-wrap">
-          <table class="kv-table">
-            <tbody>
-              <tr><th>USDOT Number</th><td class="mono">{{ carrier.dot_number }}</td></tr>
-              <tr><th>Legal Name</th><td>{{ carrier.legal_name }}</td></tr>
-              <tr><th>DBA Name</th><td>{{ carrier.dba_name or "—" }}</td></tr>
-              <tr><th>Operating Status</th><td>{{ carrier.status_label }} (<span class="mono">{{ carrier.status_code or "N/A" }}</span>)</td></tr>
-              <tr><th>MC / Docket Number</th><td class="mono">{{ carrier.docket_number or "—" }}</td></tr>
-              <tr><th>Operation Scope</th><td>{{ carrier.carrier_operation_label or "—" }}</td></tr>
-              <tr><th>Classification</th><td>{{ carrier.classdef or "—" }}</td></tr>
-              <tr><th>Entity Structure</th><td>{{ carrier.business_org_desc or "—" }}</td></tr>
-              <tr><th>Authority Add Date</th><td class="mono">{{ carrier.add_date or "—" }}{% if carrier.authority_age_days is not none %} ({{ carrier.authority_age_days }} days){% endif %}</td></tr>
-              <tr><th>Company Officer 1</th><td>{{ carrier.company_officer_1 or "—" }}</td></tr>
-              {% if carrier.company_officer_2 %}
-              <tr><th>Company Officer 2</th><td>{{ carrier.company_officer_2 }}</td></tr>
-              {% endif %}
-              <tr><th>Prior Revocation Flag</th><td>{{ "Yes" if carrier.prior_revoke_flag else "No" }}</td></tr>
-            </tbody>
-          </table>
-        </div>
+    <div class="dossier-section kv-grid">
+      <div>
+        <h3>Authority &amp; identity</h3>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>USDOT number</th><td class="mono">{{ carrier.dot_number }}</td></tr>
+            <tr><th>Legal name</th><td>{{ carrier.legal_name }}</td></tr>
+            <tr><th>DBA name</th><td>{{ carrier.dba_name or "—" }}</td></tr>
+            <tr><th>Operating status</th><td>{{ carrier.status_label }} (<span class="mono">{{ carrier.status_code or "N/A" }}</span>)</td></tr>
+            <tr><th>MC / docket number</th><td class="mono">{{ carrier.docket_number or "—" }}</td></tr>
+            <tr><th>Operation scope</th><td>{{ carrier.carrier_operation_label or "—" }}</td></tr>
+            <tr><th>Classification</th><td>{{ carrier.classdef or "—" }}</td></tr>
+            <tr><th>Entity structure</th><td>{{ carrier.business_org_desc or "—" }}</td></tr>
+            <tr><th>Authority add date</th><td class="mono">{{ carrier.add_date or "—" }}{% if carrier.authority_age_days is not none %} ({{ carrier.authority_age_days }} days){% endif %}</td></tr>
+            <tr><th>Company officer 1</th><td>{{ carrier.company_officer_1 or "—" }}</td></tr>
+            {% if carrier.company_officer_2 %}
+            <tr><th>Company officer 2</th><td>{{ carrier.company_officer_2 }}</td></tr>
+            {% endif %}
+            <tr><th>Prior revocation flag</th><td>{{ "Yes" if carrier.prior_revoke_flag else "No" }}</td></tr>
+          </tbody>
+        </table>
       </div>
 
-      <div class="card">
-        <h3>Fleet, Safety &amp; Contact Profile</h3>
-        <div class="table-wrap">
-          <table class="kv-table">
-            <tbody>
-              <tr><th>Power Units / Trucks / Buses</th><td class="mono">{{ "{:,}".format(carrier.power_units) }} / {{ "{:,}".format(carrier.truck_units) }} / {{ "{:,}".format(carrier.bus_units) }}</td></tr>
-              <tr><th>Total Drivers / CDL</th><td class="mono">{{ "{:,}".format(carrier.total_drivers) }} / {{ "{:,}".format(carrier.total_cdl) }}</td></tr>
-              <tr><th>MCS-150 Filing Date</th><td class="mono">{{ carrier.mcs150_date or "Missing" }}</td></tr>
-              <tr><th>MCS-150 Reported Mileage</th><td class="mono">{% if carrier.mcs150_mileage is not none %}{{ "{:,}".format(carrier.mcs150_mileage) }}{% if carrier.mcs150_mileage_year %} ({{ carrier.mcs150_mileage_year }}){% endif %}{% else %}—{% endif %}</td></tr>
-              <tr><th>FMCSA Safety Rating</th><td>{{ carrier.safety_rating_label or "Unrated / None on File" }}{% if carrier.safety_rating_date %} ({{ carrier.safety_rating_date }}){% endif %}</td></tr>
-              <tr><th>HazMat Placardable</th><td>{{ "Yes" if carrier.hm_ind else "No" }}</td></tr>
-              <tr><th>Physical Address</th><td>{% if carrier.phy_street %}{{ carrier.phy_street }}, {{ carrier.phy_city or "" }}, {{ carrier.phy_state or "" }} {{ carrier.phy_zip or "" }}{% else %}Missing{% endif %}{% if carrier.undeliv_phy %} <span class="badge badge-critical">Undeliverable</span>{% endif %}</td></tr>
-              <tr><th>Mailing Address</th><td>{{ carrier.mailing_address or "—" }}</td></tr>
-              <tr><th>Phone</th><td class="mono">{{ carrier.phone or carrier.cell_phone or "Missing" }}</td></tr>
-              <tr><th>Registered Email</th><td class="mono">{{ carrier.email_address or "—" }}</td></tr>
-            </tbody>
-          </table>
-        </div>
+      <div>
+        <h3>Fleet, safety &amp; contact</h3>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Power units / trucks / buses</th><td class="mono">{{ "{:,}".format(carrier.power_units) }} / {{ "{:,}".format(carrier.truck_units) }} / {{ "{:,}".format(carrier.bus_units) }}</td></tr>
+            <tr><th>Total drivers / CDL</th><td class="mono">{{ "{:,}".format(carrier.total_drivers) }} / {{ "{:,}".format(carrier.total_cdl) }}</td></tr>
+            <tr><th>MCS-150 filing date</th><td class="mono">{{ carrier.mcs150_date or "Missing" }}</td></tr>
+            <tr><th>MCS-150 mileage</th><td class="mono">{% if carrier.mcs150_mileage is not none %}{{ "{:,}".format(carrier.mcs150_mileage) }}{% if carrier.mcs150_mileage_year %} ({{ carrier.mcs150_mileage_year }}){% endif %}{% else %}—{% endif %}</td></tr>
+            <tr><th>FMCSA safety rating</th><td>{{ carrier.safety_rating_label or "Unrated / none on file" }}{% if carrier.safety_rating_date %} ({{ carrier.safety_rating_date }}){% endif %}</td></tr>
+            <tr><th>HazMat placardable</th><td>{{ "Yes" if carrier.hm_ind else "No" }}</td></tr>
+            <tr><th>Physical address</th><td>{% if carrier.phy_street %}{{ carrier.phy_street }}, {{ carrier.phy_city or "" }}, {{ carrier.phy_state or "" }} {{ carrier.phy_zip or "" }}{% else %}Missing{% endif %}{% if carrier.undeliv_phy %} <span class="badge badge-critical">Undeliverable</span>{% endif %}</td></tr>
+            <tr><th>Mailing address</th><td>{{ carrier.mailing_address or "—" }}</td></tr>
+            <tr><th>Phone</th><td class="mono">{{ carrier.phone or carrier.cell_phone or "Missing" }}</td></tr>
+            <tr><th>Registered email</th><td class="mono">{{ carrier.email_address or "—" }}</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
 
     {% if carrier.cargo_carried %}
-    <div class="card mb-16">
-      <h3>Authorized Cargo Types</h3>
+    <div class="dossier-section">
+      <h2>Authorized cargo</h2>
       <div class="pill-list mt-12">
         {% for item in carrier.cargo_carried %}
         <span class="pill">{{ item }}</span>
@@ -181,47 +181,46 @@
     </div>
     {% endif %}
 
-    <div class="card card-dark mb-16" id="watchlist">
-      <div class="grid-2">
-        <div>
-          <span class="badge badge-low mb-12">Pro Watchlist Alerts</span>
-          <h2>Monitor USDOT {{ carrier.dot_number }} Automatically</h2>
-          <p>
-            Get instant email or webhook alerts if <strong>{{ carrier.legal_name }}</strong> goes Inactive, updates its MCS-150, changes email/phone, or triggers a sudden fleet anomaly.
-          </p>
-          {% if pro_checkout_url %}
-          <div class="mt-16">
-            <a href="{{ pro_checkout_url }}" class="btn btn-primary btn-sm" rel="noopener noreferrer">Activate Pro Watchlist ($49/mo)</a>
-          </div>
-          {% endif %}
+    <div class="dossier-section watch-panel" id="watchlist">
+      <div>
+        <span class="eyebrow">Pro watchlist alerts</span>
+        <h2>Monitor USDOT {{ carrier.dot_number }} Automatically</h2>
+        <p>
+          Get an email or webhook alert if <strong>{{ carrier.legal_name }}</strong> goes inactive, updates its MCS-150, changes its email or phone, or shows a sudden fleet change.
+        </p>
+        {% if pro_checkout_url %}
+        <div class="action-row">
+          <a href="{{ pro_checkout_url }}" class="btn btn-secondary btn-sm" rel="noopener noreferrer">Activate Pro Watchlist ($49/mo)</a>
+        </div>
+        {% endif %}
+      </div>
+
+      <form class="form-stack" data-lead-form action="/api/v1/leads" method="post">
+        <div data-lead-status class="alert hidden" role="status" aria-live="polite"></div>
+        <input type="hidden" name="source" value="carrier_watchlist">
+        <input type="hidden" name="dot_number" value="{{ carrier.dot_number }}">
+        <div class="hp-field" aria-hidden="true">
+          <label for="hp-watch">Website</label>
+          <input type="text" id="hp-watch" name="website" tabindex="-1" autocomplete="off">
         </div>
 
-        <form class="form-stack" data-lead-form action="/api/v1/leads" method="post">
-          <div data-lead-status class="alert hidden" role="status" aria-live="polite"></div>
-          <input type="hidden" name="source" value="carrier_watchlist">
-          <input type="hidden" name="dot_number" value="{{ carrier.dot_number }}">
-          <div class="hp-field" aria-hidden="true">
-            <label for="hp-watch">Website</label>
-            <input type="text" id="hp-watch" name="website" tabindex="-1" autocomplete="off">
-          </div>
-
-          <div class="field">
-            <label for="watch-email">Work Email *</label>
-            <input id="watch-email" name="email" type="email" class="input" required placeholder="compliance@yourbrokerage.com">
-          </div>
-          <div class="field">
-            <label for="watch-company">Brokerage / Shipper Name</label>
-            <input id="watch-company" name="company" type="text" class="input" maxlength="120" placeholder="Your Company">
-          </div>
-          <div>
-            <button type="submit" class="btn btn-primary">Watch USDOT {{ carrier.dot_number }}</button>
-          </div>
-        </form>
-      </div>
+        <div class="field">
+          <label for="watch-email">Work email *</label>
+          <input id="watch-email" name="email" type="email" class="input" required autocomplete="email" placeholder="compliance@yourbrokerage.com">
+        </div>
+        <div class="field">
+          <label for="watch-company">Brokerage / shipper name</label>
+          <input id="watch-company" name="company" type="text" class="input" maxlength="120" autocomplete="organization" placeholder="Your company">
+        </div>
+        <div>
+          <button type="submit" class="btn btn-primary">Watch USDOT {{ carrier.dot_number }}</button>
+          <p class="micro-trust">No credit card · Early access · 1&#8209;business&#8209;day reply</p>
+        </div>
+      </form>
     </div>
 
     <div class="disclaimer-box">
-      <strong>Legal Disclaimer:</strong> {{ risk.disclaimer }}
+      <strong>Legal disclaimer:</strong> {{ risk.disclaimer }}
     </div>
   </div>
 </section>

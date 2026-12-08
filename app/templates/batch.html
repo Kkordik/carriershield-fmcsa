@@ -4,46 +4,73 @@
 {% block description %}Paste up to 20 USDOT numbers for instant FMCSA compliance and double-brokering risk screening with one-click CSV export.{% endblock %}
 
 {% block content %}
-<section class="carrier-hero">
+<section class="page-head">
   <div class="container">
-    <div class="hero-badge">Batch USDOT Screener · Up to 20 Carriers Per Run</div>
-    <h1 class="carrier-title">Screen Multiple U.S. Carriers &amp; Export Risk CSV</h1>
-    <p class="hero-lead">
-      Paste up to 20 USDOT numbers (one per line, comma, or space separated) to audit active status, authority age, fleet anomalies, and MCS-150 compliance in a single batch.
+    <span class="eyebrow">Batch USDOT screener · up to 20 carriers per run</span>
+    <h1>Screen a list of carriers and export the results as CSV.</h1>
+    <p class="page-lead">
+      Paste up to 20 USDOT numbers, one per line or separated by commas or spaces. Each row shows operating status, authority age, fleet size, MCS-150 filing date and the risk score with its top rules.
     </p>
   </div>
 </section>
 
-<section class="section section-tight">
+<section class="section section-tight section-flush">
   <div class="container">
-    <div class="card mb-16">
-      {% if error_message %}
-      <div class="alert alert-error">{{ error_message }}</div>
-      {% endif %}
+    <div class="split batch-split">
+      <div class="panel">
+        {% if error_message %}
+        <div class="alert alert-error mb-16">{{ error_message }}</div>
+        {% endif %}
 
-      <form action="/batch" method="post" class="form-stack">
-        <div class="field">
-          <label for="batch-dots">USDOT Numbers (max 20, digits only)</label>
-          <textarea
-            id="batch-dots"
-            name="dot_numbers"
-            class="textarea"
-            placeholder="264184&#10;239039&#10;5841326&#10;223009"
-            required
-          >{{ raw_input or "" }}</textarea>
+        <form action="/batch" method="post" class="form-stack">
+          <div class="field">
+            <label for="batch-dots">USDOT numbers (max 20, digits only)</label>
+            <textarea
+              id="batch-dots"
+              name="dot_numbers"
+              class="textarea"
+              placeholder="264184&#10;239039&#10;80806&#10;21800"
+              required
+            >{{ raw_input or "" }}</textarea>
+          </div>
+          <div class="action-row">
+            <button type="submit" class="btn btn-primary">Run Batch Risk Screening</button>
+            <button type="button" class="btn btn-secondary" data-load-batch-sample>Load sample USDOTs</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="api-panel batch-api">
+        <span class="eyebrow">Automate it</span>
+        <h2>Same batch over the REST API</h2>
+        <p class="muted">POST up to 20 USDOT numbers to <span class="mono">/api/v1/batch</span> and get the full JSON risk breakdown for each carrier.</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Shell · batch request</span>
+            <button type="button" class="copy-btn" data-copy-target="#curl-batch" hidden>Copy</button>
+          </div>
+          <pre class="code-block" id="curl-batch">curl -s -X POST {{ public_base_url }}/api/v1/batch \
+  -H "Content-Type: application/json" \
+  -d '{"dot_numbers": ["264184", "239039", "80806", "21800"]}'</pre>
         </div>
-        <div class="action-row">
-          <button type="submit" class="btn btn-primary">Run Batch Risk Screening</button>
-          <button type="button" class="btn btn-secondary" data-load-batch-sample>Load 4 Sample USDOTs</button>
+        <div class="meta-cells">
+          <div class="meta-cell">
+            <div class="metric-label">Free limit</div>
+            <div class="metric-value">20 USDOTs / run</div>
+          </div>
+          <div class="meta-cell">
+            <div class="metric-label">Pro limit</div>
+            <div class="metric-value">500 USDOTs / run</div>
+          </div>
         </div>
-      </form>
+      </div>
     </div>
 
     {% if batch_response %}
-    <div class="card mb-16">
-      <div class="nav-bar">
+    <div class="panel mt-24">
+      <div class="panel-head">
         <div>
-          <h2>Screening Results ({{ batch_response.found }} of {{ batch_response.requested }} Found)</h2>
+          <h2>Screening results ({{ batch_response.found }} of {{ batch_response.requested }} Found)</h2>
           {% if batch_response.not_found %}
           <p class="muted small">Not found in FMCSA records: <span class="mono">{{ batch_response.not_found | join(", ") }}</span></p>
           {% endif %}
@@ -54,8 +81,8 @@
       </div>
 
       {% if batch_response.results %}
-      <div class="table-wrap mt-16">
-        <table id="batch-results-table">
+      <div class="table-wrap">
+        <table id="batch-results-table" class="rule-table">
           <thead>
             <tr>
               <th>USDOT</th>
@@ -65,7 +92,7 @@
               <th>Units / Drivers</th>
               <th>Added</th>
               <th>MCS-150</th>
-              <th>Risk Score</th>
+              <th class="num">Risk Score</th>
               <th>Risk Level</th>
               <th>Key Signals</th>
             </tr>
@@ -88,7 +115,7 @@
               <td class="mono" data-csv="{{ item.carrier.power_units }}/{{ item.carrier.total_drivers }}">{{ "{:,}".format(item.carrier.power_units) }} / {{ "{:,}".format(item.carrier.total_drivers) }}</td>
               <td class="mono" data-csv="{{ item.carrier.add_date or '' }}">{{ item.carrier.add_date or "—" }}</td>
               <td class="mono" data-csv="{{ item.carrier.mcs150_date or 'Missing' }}">{{ item.carrier.mcs150_date or "Missing" }}</td>
-              <td class="mono" data-csv="{{ item.risk.score }}"><strong>{{ item.risk.score }}/100</strong></td>
+              <td class="mono num" data-csv="{{ item.risk.score }}"><strong>{{ item.risk.score }}/100</strong></td>
               <td data-csv="{{ item.risk.level }}">
                 <span class="badge badge-{{ item.risk.level | lower }}">{{ item.risk.level }}</span>
               </td>
@@ -112,16 +139,9 @@
     </div>
     {% endif %}
 
-    <div class="card card-dark mb-16">
-      <h3>Automate Batch Screening via REST API</h3>
-      <p class="small">POST up to 20 USDOT numbers to <span class="mono">/api/v1/batch</span> and receive structured JSON risk breakdowns:</p>
-      <pre class="code-block mt-12">curl -s -X POST {{ public_base_url }}/api/v1/batch \
-  -H "Content-Type: application/json" \
-  -d '{"dot_numbers": ["264184", "239039", "5841326", "223009"]}'</pre>
-    </div>
 
     <div class="disclaimer-box">
-      <strong>Verification Disclaimer:</strong> {{ disclaimer }}
+      <strong>Verification disclaimer:</strong> {{ disclaimer }}
     </div>
   </div>
 </section>

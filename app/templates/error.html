@@ -3,16 +3,14 @@
 {% block title %}{{ status_code }} — {{ error_title }} | CarrierShield{% endblock %}
 
 {% block content %}
-<section class="section">
+<section class="page-head error-head">
   <div class="container">
-    <div class="card">
-      <span class="badge badge-critical mb-12">HTTP {{ status_code }}</span>
-      <h1>{{ error_title }}</h1>
-      <p class="muted">{{ error_message }}</p>
-      <div class="action-row mt-24">
-        <a href="/" class="btn btn-primary">Return to Carrier Lookup</a>
-        <a href="/batch" class="btn btn-secondary">Open Batch Screener</a>
-      </div>
+    <span class="eyebrow error-code">HTTP {{ status_code }}</span>
+    <h1>{{ error_title }}</h1>
+    <p class="page-lead">{{ error_message }}</p>
+    <div class="action-row mt-24">
+      <a href="/" class="btn btn-primary">Return to Carrier Lookup</a>
+      <a href="/batch" class="btn btn-secondary">Open Batch Screener</a>
     </div>
   </div>
 </section>

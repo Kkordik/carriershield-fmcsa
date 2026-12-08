@@ -4,23 +4,25 @@
 {% block description %}Search U.S. DOT / FMCSA registered trucking carriers by legal name, DBA, state, or USDOT number with instant double-brokering risk scores.{% endblock %}
 
 {% block content %}
-<section class="carrier-hero">
+<section class="page-head">
   <div class="container">
-    <h1 class="carrier-title">FMCSA Carrier Search</h1>
-    <form action="/search" method="get" class="search-form mt-16" role="search">
+    <span class="eyebrow">FMCSA carrier search</span>
+    <h1>Find a carrier by USDOT number or name.</h1>
+    <form action="/search" method="get" class="search-form mt-24" role="search" aria-label="Search FMCSA carriers">
       <input
         type="text"
         name="q"
         class="search-input"
         value="{{ query or '' }}"
-        placeholder="USDOT # or Carrier Legal Name..."
+        placeholder="USDOT number or carrier legal name"
         required
         minlength="2"
         maxlength="80"
         autocomplete="off"
+        aria-label="USDOT number or carrier name"
       >
       <select name="state" class="search-state" aria-label="State filter">
-        <option value="">All States</option>
+        <option value="">All states</option>
         {% for st in us_states %}
         <option value="{{ st }}" {% if state == st %}selected{% endif %}>{{ st }}</option>
         {% endfor %}
@@ -30,22 +32,22 @@
   </div>
 </section>
 
-<section class="section section-tight">
+<section class="section section-tight section-flush">
   <div class="container">
     {% if error_message %}
     <div class="alert alert-error">{{ error_message }}</div>
     {% endif %}
 
     {% if search_response %}
-    <div class="card mb-16">
-      <div class="section-header">
+    <div class="dossier-section">
+      <div class="section-head">
         <h2>{{ search_response.count }} Carrier{{ "" if search_response.count == 1 else "s" }} Matching “{{ search_response.query }}”{% if search_response.state %} in {{ search_response.state }}{% endif %}</h2>
-        <p class="small">Select any USDOT number for the complete FMCSA safety, authority, and double-brokering risk breakdown.</p>
+        <p>Open any USDOT number for the complete FMCSA safety, authority, and double-brokering risk breakdown.</p>
       </div>
 
       {% if search_response.results %}
       <div class="table-wrap">
-        <table>
+        <table class="rule-table">
           <thead>
             <tr>
               <th>USDOT</th>
@@ -53,7 +55,7 @@
               <th>Status</th>
               <th>Location</th>
               <th>Units / Drivers</th>
-              <th>Risk Score</th>
+              <th class="num">Risk Score</th>
               <th>Risk Level</th>
             </tr>
           </thead>
@@ -74,7 +76,7 @@
               </td>
               <td>{{ row.phy_city or "—" }}{% if row.phy_state %}, {{ row.phy_state }}{% endif %}</td>
               <td class="mono">{{ "{:,}".format(row.power_units) }} / {{ "{:,}".format(row.total_drivers) }}</td>
-              <td class="mono"><strong>{{ row.risk_score }}/100</strong></td>
+              <td class="mono num"><strong>{{ row.risk_score }}/100</strong></td>
               <td><span class="badge badge-{{ row.risk_level | lower }}">{{ row.risk_level }}</span></td>
             </tr>
             {% endfor %}
@@ -88,7 +90,7 @@
     {% endif %}
 
     <div class="disclaimer-box">
-      <strong>Verification Disclaimer:</strong> {{ disclaimer }}
+      <strong>Verification disclaimer:</strong> {{ disclaimer }}
     </div>
   </div>
 </section>

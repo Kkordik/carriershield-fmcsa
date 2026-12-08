@@ -4,17 +4,17 @@
 {% block description %}{{ page_description }}{% endblock %}
 
 {% block content %}
-<section class="carrier-hero">
+<section class="page-head">
   <div class="container">
-    <div class="hero-badge">VelaGrid Labs · Legal &amp; Compliance</div>
-    <h1 class="carrier-title">{{ page_title }}</h1>
-    <p class="hero-lead">Effective Date: {{ effective_date }}</p>
+    <span class="eyebrow">VelaGrid Labs · Legal</span>
+    <h1>{{ page_title }}</h1>
+    <p class="page-lead">Effective date: <span class="mono">{{ effective_date }}</span></p>
   </div>
 </section>
 
-<section class="section section-tight">
+<section class="section section-tight section-flush">
   <div class="container">
-    <div class="card">
+    <article class="prose">
       {% if page_kind == "privacy" %}
       <h2>1. Public FMCSA Data</h2>
       <p>CarrierShield by VelaGrid Labs displays public U.S. Department of Transportation (US DOT) and Federal Motor Carrier Safety Administration (FMCSA) motor carrier census records sourced from <span class="mono">data.transportation.gov</span> (dataset <span class="mono">az4n-8mr2</span>). We cache public carrier records locally for up to 12 hours to ensure fast verification and protect upstream public infrastructure.</p>
@@ -40,7 +40,7 @@
       <h2>4. Limitation of Liability</h2>
       <p>To the maximum extent permitted by applicable law, VelaGrid Labs disclaims all express or implied warranties regarding accuracy, completeness, or uninterrupted availability of third-party federal government data feeds, and shall not be liable for indirect, incidental, or consequential cargo or brokerage losses.</p>
       {% endif %}
-    </div>
+    </article>
   </div>
 </section>
 {% endblock %}

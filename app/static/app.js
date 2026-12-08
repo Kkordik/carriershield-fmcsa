@@ -82,6 +82,55 @@
     });
   }
 
+  // 3. Progressive "Copy" buttons for terminal snippets (hidden until JS runs)
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.className = "visually-hidden";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (_e) {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  document.querySelectorAll("[data-copy-target]").forEach(function (btn) {
+    var target = document.querySelector(btn.getAttribute("data-copy-target"));
+    if (!target) {
+      return;
+    }
+    btn.hidden = false;
+    var resetTimer = null;
+    function flash(label, copied) {
+      btn.textContent = label;
+      btn.classList.toggle("is-copied", copied);
+      if (resetTimer) {
+        clearTimeout(resetTimer);
+      }
+      resetTimer = setTimeout(function () {
+        btn.textContent = "Copy";
+        btn.classList.remove("is-copied");
+      }, 1800);
+    }
+    btn.addEventListener("click", function () {
+      var text = target.textContent.trim();
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(
+          function () { flash("Copied", true); },
+          function () { var ok = fallbackCopy(text); flash(ok ? "Copied" : "Press Ctrl+C", ok); }
+        );
+      } else {
+        var ok = fallbackCopy(text); flash(ok ? "Copied" : "Press Ctrl+C", ok);
+      }
+    });
+  });
+
   function sanitizeCsvCell(value) {
     var str = value == null ? "" : String(value).replace(/[\r\n\t]+/g, " ").trim();
     // Defuse spreadsheet formula injection (=, +, -, @, tab, cr)

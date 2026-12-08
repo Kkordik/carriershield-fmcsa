@@ -12,22 +12,24 @@
   <meta property="og:description" content="{% block og_description %}Instant FMCSA carrier compliance verification, deterministic double-brokering risk scoring, batch screening, and REST API.{% endblock %}">
   {% if canonical_url %}<meta property="og:url" content="{{ canonical_url }}">{% endif %}
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/static/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/newsreader-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/styles.css">
   {% block head_extra %}{% endblock %}
 </head>
 <body>
   <header class="site-header">
-    <div class="container nav-bar">
-      <a href="/" class="brand" aria-label="CarrierShield Home">
+    <div class="container header-row">
+      <a href="/" class="brand" aria-label="CarrierShield home">
         <span class="brand-mark" aria-hidden="true">CS</span>
         <span>CarrierShield<span class="brand-sub">by VelaGrid</span></span>
       </a>
       <nav class="nav-links" aria-label="Main navigation">
-        <a href="/">Carrier Lookup</a>
-        <a href="/batch">Batch Screener</a>
-        <a href="/docs">REST API</a>
-        <a href="/#pro-access" class="nav-cta">Pro Access ($49/mo)</a>
+        <a href="/">Lookup</a>
+        <a href="/batch">Batch<span class="nav-full"> Screener</span></a>
+        <a href="/docs">API Docs</a>
       </nav>
+      <a href="/#pro-access" class="btn btn-primary btn-sm header-cta"><span class="cta-long">Pro Access · $49/mo</span><span class="cta-short">Pro ($49)</span></a>
     </div>
   </header>
 
@@ -39,26 +41,26 @@
     <div class="container">
       <div class="footer-grid">
         <div>
-          <div class="brand">
+          <span class="brand">
             <span class="brand-mark" aria-hidden="true">CS</span>
             <span>CarrierShield<span class="brand-sub">by VelaGrid Labs</span></span>
-          </div>
-          <p class="small mt-12">
-            Real-time U.S. DOT / FMCSA motor carrier verification, deterministic double-brokering risk signals, and freight compliance API.
+          </span>
+          <p class="small">
+            U.S. DOT / FMCSA motor carrier lookup, rule-based double-brokering risk scoring, batch screening and a JSON API for freight brokers and shippers.
           </p>
         </div>
-        <div class="footer-links">
+        <nav class="footer-links" aria-label="Footer">
           <a href="/">Lookup</a>
-          <a href="/batch">Batch Screener</a>
-          <a href="/docs">API Docs</a>
-          <a href="/llms.txt">llms.txt</a>
-          <a href="/sitemap.xml">Sitemap</a>
           <a href="/privacy">Privacy</a>
+          <a href="/batch">Batch Screener</a>
           <a href="/terms">Terms</a>
-        </div>
+          <a href="/docs">API Docs</a>
+          <a href="/sitemap.xml">Sitemap</a>
+          <a href="/llms.txt">llms.txt</a>
+        </nav>
       </div>
-      <div class="small mt-16">
-        Data sourced from public U.S. Department of Transportation / FMCSA Socrata Open Data (dataset <span class="mono">az4n-8mr2</span>). Risk scores are an informational verification aid, not legal advice or insurance verification.
+      <div class="footer-note">
+        Data: public U.S. Department of Transportation / FMCSA Socrata Open Data, census dataset <span class="mono">az4n-8mr2</span>. Risk scores are an informational verification aid, not legal advice or insurance verification.
       </div>
     </div>
   </footer>
