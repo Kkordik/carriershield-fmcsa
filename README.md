@@ -2,7 +2,7 @@
 
 Instant U.S. DOT / FMCSA motor carrier verification, deterministic **Double-Brokering & Compliance Risk Scoring (0–100)**, batch USDOT screening with CSV export, programmatic SEO carrier pages, and a FastAPI REST API.
 
-Powered by live public U.S. DOT / FMCSA Socrata Open Data (`https://data.transportation.gov/resource/az4n-8mr2.json`, 2.24M+ registered carriers) with local SQLite WAL caching (12-hour TTL).
+Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census, BIPD insurance filings, authority suspension orders, and 24-month crash records) — delivering auditable, zero-hallucination carrier verdicts through a zero-maintenance hosted web UI, REST API, batch screener, and MCP server.
 
 ## Features
 
