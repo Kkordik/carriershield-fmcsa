@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block title %}Active Trucking Carriers by State — USDOT Directory | CarrierShield{% endblock %}
+{% block description %}Browse {{ "{:,}".format(total_active) }} active FMCSA motor carriers by U.S. state and territory. Open any state for its largest fleets, USDOT numbers and double-brokering risk scores.{% endblock %}
+{% block og_title %}Active U.S. Motor Carriers by State | CarrierShield{% endblock %}
+{% block og_description %}{{ "{:,}".format(total_active) }} active FMCSA carriers across {{ covered_states }} states and territories, each with a transparent 0–100 risk score.{% endblock %}
+
+{% block head_extra %}
+<script type="application/ld+json">{{ jsonld | safe_jsonld }}</script>
+{% endblock %}
+
+{% block content %}
+<section class="page-head page-head-grid hub-head">
+  <div class="container">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Lookup</a><span aria-hidden="true">/</span><span>Carriers by state</span></nav>
+    <span class="live-pill"><span class="pulse-dot" aria-hidden="true"></span>FMCSA census · <span class="mono">az4n-8mr2</span></span>
+    <h1>Active carriers by state.</h1>
+    <p class="page-lead">Pick a state to see its largest active fleets, each with a 0–100 risk score.</p>
+
+    <dl class="hub-stats">
+      <div><dt>Active carriers</dt><dd class="mono">{{ "{:,}".format(total_active) }}</dd></div>
+      <div><dt>States covered</dt><dd class="mono">{{ covered_states }}<span class="hub-stats-of">/{{ states | length }}</span></dd></div>
+      {% if top_states %}
+      <div class="hub-stats-top">
+        <dt>Largest hubs</dt>
+        <dd>
+          {% for st in top_states %}
+          <a class="chip" href="/carriers/{{ st.code }}"><span class="mono">{{ st.code }}</span> {{ "{:,}".format(st.active) }}</a>
+          {% endfor %}
+        </dd>
+      </div>
+      {% endif %}
+    </dl>
+  </div>
+</section>
+
+<section class="section section-tight">
+  <div class="container">
+    <div class="state-toolbar">
+      <h2 class="state-toolbar-title">States &amp; territories</h2>
+      <label class="state-filter" data-state-filter-wrap hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+        <input type="search" class="state-filter-input" data-state-filter placeholder="Filter states" aria-label="Filter states" autocomplete="off">
+      </label>
+    </div>
+
+    <ul class="state-grid" data-state-grid>
+      {% for st in states %}
+      <li data-state-tile data-state-key="{{ st.code | lower }} {{ st.name | lower }}">
+        {% if st.active %}
+        <a class="state-tile" href="/carriers/{{ st.code }}">
+        {% else %}
+        <span class="state-tile state-tile-empty">
+        {% endif %}
+          <span class="state-tile-top">
+            <span class="state-code mono">{{ st.code }}</span>
+            {% if st.territory %}<span class="state-tag">Territory</span>{% endif %}
+          </span>
+          <span class="state-name">{{ st.name }}</span>
+          <span class="state-count mono">{% if st.active %}{{ "{:,}".format(st.active) }} active{% else %}Not cached yet{% endif %}</span>
+          <svg class="tile-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <rect class="tile-bar-track" width="100" height="4" rx="2"/>
+            {% if st.active %}<rect class="tile-bar-fill" width="{{ [st.bar_pct, 2] | max }}" height="4" rx="2"/>{% endif %}
+          </svg>
+        {% if st.active %}
+        </a>
+        {% else %}
+        </span>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="state-empty-filter muted" data-state-filter-empty hidden>No state matches that filter.</p>
+
+    <p class="fineprint">Counts cover active carriers in the CarrierShield cache of FMCSA census data. Any USDOT can still be looked up live from the <a href="/">home page</a>.</p>
+  </div>
+</section>
+{% endblock %}

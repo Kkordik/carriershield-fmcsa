@@ -33,7 +33,48 @@ class CachedCarrier:
 _CARRIER_CACHE_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("supplemental_json", "TEXT"),
     ("supplemental_fetched_at", "REAL"),
+    # pSEO columns (T-005): derived from raw_json so state hubs and sitemap shards
+    # can be served from indexes without decoding JSON per row.
+    ("power_units", "INTEGER NOT NULL DEFAULT 0"),
+    ("phy_city", "TEXT NOT NULL DEFAULT ''"),
+    ("carrier_operation", "TEXT NOT NULL DEFAULT ''"),
+    ("dot_int", "INTEGER"),
 )
+
+_PSEO_COLUMNS = frozenset({"power_units", "phy_city", "carrier_operation", "dot_int"})
+
+# Created after the migrations above, because they reference the new columns.
+_CARRIER_CACHE_INDEXES: tuple[str, ...] = (
+    # Deterministic numeric ordering for /sitemaps/carriers-{page}.xml.
+    "CREATE INDEX IF NOT EXISTS idx_carrier_cache_dot_int ON carrier_cache (dot_int)",
+    # /carriers counts and /carriers/{state} pages: state + status prefix, then the
+    # exact sort order of the hub listing, so pagination never sorts in memory.
+    "CREATE INDEX IF NOT EXISTS idx_carrier_cache_state_hub "
+    "ON carrier_cache (phy_state, status_code, power_units DESC, dot_int)",
+)
+
+_BACKFILL_CHUNK = 500
+
+
+def _clean_text(raw: Any) -> str:
+    return str(raw).strip() if raw is not None else ""
+
+
+def _derived_columns(raw_record: dict[str, Any]) -> tuple[int, str, str, int | None]:
+    """(power_units, phy_city, carrier_operation, dot_int) for a raw census record."""
+    units_text = _clean_text(raw_record.get("power_units")).replace(",", "")
+    try:
+        power_units = max(0, int(float(units_text))) if units_text else 0
+    except ValueError:
+        power_units = 0
+    dot_text = _clean_text(raw_record.get("dot_number"))
+    dot_int = int(dot_text) if dot_text.isascii() and dot_text.isdigit() else None
+    return (
+        power_units,
+        _clean_text(raw_record.get("phy_city")).upper(),
+        _clean_text(raw_record.get("carrier_operation")).upper(),
+        dot_int,
+    )
 
 
 def _decode_supplemental(raw: Any) -> dict[str, Any] | None:
@@ -54,6 +95,9 @@ class Database:
         self._is_memory = db_path == ":memory:"
         self._lock = threading.Lock()
         self._mem_conn: sqlite3.Connection | None = None
+        # Bumped on every carrier write so cached aggregates (state counts) refresh.
+        self._write_generation = 0
+        self._state_counts_cache: tuple[int, float, dict[str, dict[str, int]]] | None = None
         if not self._is_memory:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.init_db()
@@ -143,10 +187,50 @@ class Database:
             existing = {
                 str(row["name"]) for row in conn.execute("PRAGMA table_info(carrier_cache)")
             }
+            added: set[str] = set()
             for column, col_type in _CARRIER_CACHE_MIGRATIONS:
                 if column not in existing:
                     # Names come from the constant tuple above, never from input.
                     conn.execute(f"ALTER TABLE carrier_cache ADD COLUMN {column} {col_type}")
+                    added.add(column)
+            if added & _PSEO_COLUMNS:
+                self._backfill_pseo_columns(conn)
+            for statement in _CARRIER_CACHE_INDEXES:
+                conn.execute(statement)
+
+    @staticmethod
+    def _backfill_pseo_columns(conn: sqlite3.Connection) -> None:
+        """Fill the derived pSEO columns of rows cached before they existed.
+
+        Walks the table by rowid in small chunks so a large legacy cache never has
+        to be held in memory at once.
+        """
+        last_rowid = 0
+        while True:
+            rows = conn.execute(
+                "SELECT rowid, raw_json, phy_state FROM carrier_cache "
+                "WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                (last_rowid, _BACKFILL_CHUNK),
+            ).fetchall()
+            if not rows:
+                return
+            updates = []
+            for row in rows:
+                try:
+                    raw = json.loads(row["raw_json"])
+                except (TypeError, ValueError):
+                    raw = {}
+                if not isinstance(raw, dict):
+                    raw = {}
+                power_units, phy_city, operation, dot_int = _derived_columns(raw)
+                state = (row["phy_state"] or _clean_text(raw.get("phy_state"))).upper()
+                updates.append((power_units, phy_city, operation, dot_int, state, row["rowid"]))
+            conn.executemany(
+                "UPDATE carrier_cache SET power_units = ?, phy_city = ?, "
+                "carrier_operation = ?, dot_int = ?, phy_state = ? WHERE rowid = ?",
+                updates,
+            )
+            last_rowid = int(rows[-1]["rowid"])
 
     def close(self) -> None:
         with self._lock:
@@ -264,46 +348,89 @@ class Database:
             if supplemental is not None
             else None
         )
+        power_units, phy_city, operation, dot_int = _derived_columns(raw_record)
         with self._session() as conn:
             conn.execute(
-                """
-                INSERT INTO carrier_cache (
-                    dot_number, raw_json, legal_name, dba_name, phy_state,
-                    status_code, risk_score, risk_level, fetched_at,
-                    supplemental_json, supplemental_fetched_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(dot_number) DO UPDATE SET
-                    raw_json = excluded.raw_json,
-                    legal_name = excluded.legal_name,
-                    dba_name = excluded.dba_name,
-                    phy_state = excluded.phy_state,
-                    status_code = excluded.status_code,
-                    risk_score = excluded.risk_score,
-                    risk_level = excluded.risk_level,
-                    fetched_at = excluded.fetched_at,
-                    supplemental_json = COALESCE(
-                        excluded.supplemental_json, carrier_cache.supplemental_json
-                    ),
-                    supplemental_fetched_at = COALESCE(
-                        excluded.supplemental_fetched_at, carrier_cache.supplemental_fetched_at
-                    )
-                """,
+                _UPSERT_CARRIER_SQL,
                 (
                     dot_number,
                     raw_json,
                     legal_name,
                     dba_name,
-                    phy_state,
+                    (phy_state or "").strip().upper(),
                     status_code,
                     risk_score,
                     risk_level,
                     ts,
                     supp_json,
                     supp_ts,
+                    power_units,
+                    phy_city,
+                    operation,
+                    dot_int,
                 ),
             )
+        self._write_generation += 1
         return ts
+
+    def upsert_carriers_bulk(self, rows: list[dict[str, Any]], *, fetched_at: float | None = None) -> int:
+        """Upsert one bounded batch of census rows inside a single transaction.
+
+        Each row carries ``dot_number``, ``raw_record``, ``legal_name``, ``dba_name``,
+        ``phy_state``, ``status_code``, ``risk_score`` and ``risk_level``. Supplemental
+        enrichment, view counts and last-viewed timestamps already cached for a carrier
+        are never touched.
+        """
+        if not rows:
+            return 0
+        ts = fetched_at if fetched_at is not None else time.time()
+        params = []
+        for row in rows:
+            raw_record = row["raw_record"]
+            power_units, phy_city, operation, dot_int = _derived_columns(raw_record)
+            params.append(
+                (
+                    row["dot_number"],
+                    json.dumps(raw_record, separators=(",", ":"), ensure_ascii=True),
+                    row["legal_name"],
+                    row.get("dba_name") or "",
+                    (row.get("phy_state") or "").strip().upper(),
+                    row.get("status_code") or "",
+                    int(row["risk_score"]),
+                    row["risk_level"],
+                    ts,
+                    None,
+                    None,
+                    power_units,
+                    phy_city,
+                    operation,
+                    dot_int,
+                )
+            )
+        with self._session() as conn:
+            conn.executemany(_UPSERT_CARRIER_SQL, params)
+        self._write_generation += 1
+        return len(params)
+
+    def get_supplemental_bulk(self, dot_numbers: list[str]) -> dict[str, dict[str, Any]]:
+        """Cached enrichment JSON for the given carriers (only rows that have it)."""
+        if not dot_numbers:
+            return {}
+        placeholders = ",".join("?" for _ in dot_numbers)
+        with self._session() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT dot_number, supplemental_json FROM carrier_cache
+                WHERE dot_number IN ({placeholders}) AND supplemental_json IS NOT NULL
+                """,
+                tuple(dot_numbers),
+            ).fetchall()
+        found: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            decoded = _decode_supplemental(row["supplemental_json"])
+            if decoded is not None:
+                found[row["dot_number"]] = decoded
+        return found
 
     def update_supplemental(
         self,
@@ -363,6 +490,155 @@ class Database:
             }
             for row in rows
         ]
+
+    # ------------------------------------------------------------------
+    # pSEO: sitemap shards and state hubs
+    # ------------------------------------------------------------------
+
+    def count_sitemap_carriers(self) -> int:
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM carrier_cache WHERE dot_int IS NOT NULL"
+            ).fetchone()
+        return int(row["cnt"]) if row else 0
+
+    def get_sitemap_shard(self, page: int, shard_size: int) -> list[tuple[str, float]]:
+        """(dot_number, lastmod_ts) for shard ``page`` (1-based), ordered by USDOT number.
+
+        Bounded by ``shard_size`` and served straight from idx_carrier_cache_dot_int.
+        """
+        if page < 1 or shard_size < 1:
+            return []
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT dot_number, COALESCE(last_viewed_at, fetched_at) AS lastmod
+                FROM carrier_cache
+                WHERE dot_int IS NOT NULL
+                ORDER BY dot_int
+                LIMIT ? OFFSET ?
+                """,
+                (shard_size, (page - 1) * shard_size),
+            ).fetchall()
+        return [(row["dot_number"], float(row["lastmod"])) for row in rows]
+
+    def get_sitemap_shard_lastmods(self, shard_size: int) -> list[float]:
+        """Newest lastmod timestamp of every shard, in shard order (one indexed scan)."""
+        if shard_size < 1:
+            return []
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT shard, MAX(lastmod) AS lastmod FROM (
+                    SELECT (ROW_NUMBER() OVER (ORDER BY dot_int) - 1) / ? AS shard,
+                           COALESCE(last_viewed_at, fetched_at) AS lastmod
+                    FROM carrier_cache
+                    WHERE dot_int IS NOT NULL
+                )
+                GROUP BY shard
+                ORDER BY shard
+                """,
+                (shard_size,),
+            ).fetchall()
+        return [float(row["lastmod"]) for row in rows]
+
+    def get_state_counts(self, *, max_age_seconds: float = 300.0) -> dict[str, dict[str, int]]:
+        """Active cached carriers per physical state: {"TX": {"active": n, "interstate": m}}.
+
+        Memoized until the next carrier write in this process or ``max_age_seconds``
+        (other processes such as the seeder write to the same file).
+        """
+        now = time.monotonic()
+        cached = self._state_counts_cache
+        if (
+            cached is not None
+            and cached[0] == self._write_generation
+            and now - cached[1] < max_age_seconds
+        ):
+            return cached[2]
+        generation = self._write_generation
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT phy_state,
+                       COUNT(*) AS active,
+                       SUM(CASE WHEN carrier_operation = 'A' THEN 1 ELSE 0 END) AS interstate
+                FROM carrier_cache
+                WHERE status_code = 'A' AND phy_state != ''
+                GROUP BY phy_state
+                """
+            ).fetchall()
+        counts = {
+            str(row["phy_state"]): {
+                "active": int(row["active"]),
+                "interstate": int(row["interstate"] or 0),
+            }
+            for row in rows
+        }
+        self._state_counts_cache = (generation, now, counts)
+        return counts
+
+    def get_state_summary(self, state: str) -> dict[str, Any]:
+        """Fleet total, largest fleet and risk-tier mix of a state's active carriers."""
+        with self._session() as conn:
+            totals = conn.execute(
+                """
+                SELECT COUNT(*) AS active,
+                       COALESCE(SUM(power_units), 0) AS units,
+                       COALESCE(MAX(power_units), 0) AS max_units
+                FROM carrier_cache
+                WHERE phy_state = ? AND status_code = 'A'
+                """,
+                (state,),
+            ).fetchone()
+            tiers = conn.execute(
+                """
+                SELECT risk_level, COUNT(*) AS cnt FROM carrier_cache
+                WHERE phy_state = ? AND status_code = 'A'
+                GROUP BY risk_level
+                """,
+                (state,),
+            ).fetchall()
+        return {
+            "active": int(totals["active"]),
+            "power_units": int(totals["units"]),
+            "max_power_units": int(totals["max_units"]),
+            "risk_mix": {str(row["risk_level"]): int(row["cnt"]) for row in tiers},
+        }
+
+    def get_state_carriers(self, state: str, *, limit: int, offset: int) -> list[dict[str, Any]]:
+        """One page of a state's active carriers, largest fleets first, then USDOT."""
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT dot_number, legal_name, dba_name, phy_city, phy_state, power_units,
+                       carrier_operation, status_code, risk_score, risk_level
+                FROM carrier_cache
+                WHERE phy_state = ? AND status_code = 'A'
+                ORDER BY power_units DESC, dot_int
+                LIMIT ? OFFSET ?
+                """,
+                (state, max(1, limit), max(0, offset)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def iter_carrier_dots(self, *, limit: int, batch_size: int = 1000) -> Iterator[str]:
+        """Yield cached USDOT numbers in numeric order using keyset pagination."""
+        remaining = max(0, limit)
+        after = -1
+        while remaining > 0:
+            with self._session() as conn:
+                rows = conn.execute(
+                    "SELECT dot_number, dot_int FROM carrier_cache "
+                    "WHERE dot_int > ? ORDER BY dot_int LIMIT ?",
+                    (after, min(batch_size, remaining)),
+                ).fetchall()
+            if not rows:
+                return
+            for row in rows:
+                yield row["dot_number"]
+            remaining -= len(rows)
+            after = int(rows[-1]["dot_int"])
 
     def get_cached_search(
         self,
@@ -457,6 +733,36 @@ class Database:
                 return True, int(row["cnt"]) if row else 0
         except sqlite3.Error:
             return False, 0
+
+
+_UPSERT_CARRIER_SQL = """
+INSERT INTO carrier_cache (
+    dot_number, raw_json, legal_name, dba_name, phy_state,
+    status_code, risk_score, risk_level, fetched_at,
+    supplemental_json, supplemental_fetched_at,
+    power_units, phy_city, carrier_operation, dot_int
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(dot_number) DO UPDATE SET
+    raw_json = excluded.raw_json,
+    legal_name = excluded.legal_name,
+    dba_name = excluded.dba_name,
+    phy_state = excluded.phy_state,
+    status_code = excluded.status_code,
+    risk_score = excluded.risk_score,
+    risk_level = excluded.risk_level,
+    fetched_at = excluded.fetched_at,
+    supplemental_json = COALESCE(
+        excluded.supplemental_json, carrier_cache.supplemental_json
+    ),
+    supplemental_fetched_at = COALESCE(
+        excluded.supplemental_fetched_at, carrier_cache.supplemental_fetched_at
+    ),
+    power_units = excluded.power_units,
+    phy_city = excluded.phy_city,
+    carrier_operation = excluded.carrier_operation,
+    dot_int = excluded.dot_int
+"""
 
 
 def hash_ip(ip: str, salt: str) -> str:

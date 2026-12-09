@@ -568,4 +568,32 @@
       });
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // 11. /carriers state directory: instant client-side filter (the full grid is
+  //     server-rendered and the filter stays hidden without JS).
+  // ---------------------------------------------------------------------------
+  var stateFilter = document.querySelector("[data-state-filter]");
+  if (stateFilter) {
+    var filterWrap = document.querySelector("[data-state-filter-wrap]");
+    var filterEmpty = document.querySelector("[data-state-filter-empty]");
+    var tiles = Array.prototype.slice.call(document.querySelectorAll("[data-state-tile]"));
+    if (filterWrap) {
+      filterWrap.hidden = false;
+    }
+    stateFilter.addEventListener("input", function () {
+      var needle = stateFilter.value.trim().toLowerCase();
+      var shown = 0;
+      tiles.forEach(function (tile) {
+        var match = !needle || (tile.getAttribute("data-state-key") || "").indexOf(needle) !== -1;
+        tile.hidden = !match;
+        if (match) {
+          shown += 1;
+        }
+      });
+      if (filterEmpty) {
+        filterEmpty.hidden = shown !== 0;
+      }
+    });
+  }
 })();

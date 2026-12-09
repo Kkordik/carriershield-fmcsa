@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -45,6 +46,20 @@ from app.models import (
     LeadRequest,
     LeadResponse,
     SearchResponse,
+)
+from app.pseo import (
+    HUB_PAGE_SIZE,
+    STATE_NAMES,
+    TERRITORY_CODES,
+    build_sitemap_index,
+    build_urlset,
+    carrier_shard_entries,
+    core_sitemap_entries,
+    hub_url,
+    iso_date,
+    normalize_state_code,
+    page_count,
+    parse_page_number,
 )
 from app.risk_engine import RISK_DISCLAIMER
 
@@ -353,7 +368,9 @@ def create_app(
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         if request.url.path.startswith(("/docs", "/redoc")):
             response.headers["Content-Security-Policy"] = DOCS_CSP
-        elif request.url.path == "/sitemap.xml":
+        elif request.url.path in {"/sitemap.xml", "/sitemap-index.xml"} or request.url.path.startswith(
+            "/sitemaps/"
+        ):
             response.headers["Content-Security-Policy"] = XML_CSP
         else:
             response.headers["Content-Security-Policy"] = STRICT_CSP
@@ -635,6 +652,11 @@ def create_app(
                 "revocations": result.revocations,
                 "crashes": result.crashes,
                 "jsonld_org": jsonld_org,
+                "state_hub": (
+                    (hub_code, STATE_NAMES[hub_code])
+                    if (hub_code := normalize_state_code(result.carrier.phy_state or ""))
+                    else None
+                ),
                 "pro_checkout_url": cfg.pro_checkout_url,
             },
         )
@@ -735,6 +757,181 @@ def create_app(
         )
 
     # =========================================================================
+    # pSEO State Hubs (/carriers, /carriers/{state})
+    # =========================================================================
+
+    def _render_not_found(request: Request, title: str, message: str) -> HTMLResponse:
+        return _render_error(request, status_code=404, title=title, message=message)
+
+    @app.get("/carriers", response_class=HTMLResponse, include_in_schema=False)
+    def page_carriers_index(request: Request) -> HTMLResponse:
+        counts = database.get_state_counts()
+        states = [
+            {
+                "code": code,
+                "name": name,
+                "active": counts.get(code, {}).get("active", 0),
+                "interstate": counts.get(code, {}).get("interstate", 0),
+                "territory": code in TERRITORY_CODES,
+            }
+            for code, name in sorted(STATE_NAMES.items(), key=lambda item: item[1])
+        ]
+        max_active = max((st["active"] for st in states), default=0)
+        for st in states:
+            st["bar_pct"] = round(st["active"] * 100 / max_active, 1) if max_active else 0
+        total_active = sum(st["active"] for st in states)
+        covered = sum(1 for st in states if st["active"] > 0)
+        top_states = sorted(
+            (st for st in states if st["active"] > 0), key=lambda st: (-st["active"], st["code"])
+        )[:5]
+        canonical_url = f"{cfg.public_base_url}/carriers"
+        jsonld = [
+            {
+                "@context": "https://schema.org",
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                    {"@type": "ListItem", "position": 1, "name": "Lookup", "item": f"{cfg.public_base_url}/"},
+                    {"@type": "ListItem", "position": 2, "name": "Carriers by state", "item": canonical_url},
+                ],
+            },
+            {
+                "@context": "https://schema.org",
+                "@type": "CollectionPage",
+                "name": "Active U.S. motor carriers by state",
+                "url": canonical_url,
+                "isPartOf": {"@type": "WebSite", "name": "CarrierShield by VelaGrid", "url": f"{cfg.public_base_url}/"},
+            },
+        ]
+        return templates.TemplateResponse(
+            request=request,
+            name="carriers_index.html",
+            context={
+                "canonical_url": canonical_url,
+                "states": states,
+                "top_states": top_states,
+                "total_active": total_active,
+                "covered_states": covered,
+                "jsonld": jsonld,
+            },
+        )
+
+    @app.get("/carriers/{state}", response_class=HTMLResponse, include_in_schema=False)
+    def page_state_hub(state: str, request: Request) -> Response:
+        code = normalize_state_code(state)
+        if code is None:
+            return _render_not_found(
+                request,
+                "Unknown State Code",
+                "Use a 2-letter U.S. state or territory code, for example TX, CA or IL.",
+            )
+        page = parse_page_number(request.query_params.get("page"))
+        if code != state:
+            # One canonical, uppercase URL per hub (matches the sitemap <loc>).
+            target = hub_url("", code, page) if page else f"/carriers/{code}"
+            return RedirectResponse(url=target, status_code=301)
+        if page is None:
+            return _render_not_found(request, "Page Not Found", "That page number does not exist.")
+
+        state_name = STATE_NAMES[code]
+        counts = database.get_state_counts().get(code, {"active": 0, "interstate": 0})
+        total_pages = page_count(counts["active"], HUB_PAGE_SIZE)
+        if page > max(1, total_pages):
+            return _render_not_found(
+                request,
+                "Page Not Found",
+                f"{state_name} has {total_pages} page{'s' if total_pages != 1 else ''} of carriers.",
+            )
+        summary = database.get_state_summary(code) if counts["active"] else {
+            "active": 0,
+            "power_units": 0,
+            "max_power_units": 0,
+            "risk_mix": {},
+        }
+        rows = (
+            database.get_state_carriers(
+                code, limit=HUB_PAGE_SIZE, offset=(page - 1) * HUB_PAGE_SIZE
+            )
+            if counts["active"]
+            else []
+        )
+        max_units = max(1, summary["max_power_units"])
+        first_rank = (page - 1) * HUB_PAGE_SIZE + 1
+        for index, row in enumerate(rows):
+            row["rank"] = first_rank + index
+            row["bar_pct"] = max(2.0, round(row["power_units"] * 100 / max_units, 1))
+            row["risk_level_lower"] = str(row["risk_level"]).lower()
+
+        risk_order = ("LOW", "MODERATE", "HIGH", "CRITICAL")
+        mix_total = sum(summary["risk_mix"].values())
+        risk_mix = []
+        offset_pct = 0.0
+        for level in risk_order:
+            count = summary["risk_mix"].get(level, 0)
+            pct = round(count * 100 / mix_total, 2) if mix_total else 0.0
+            risk_mix.append(
+                {"level": level, "lower": level.lower(), "count": count, "pct": pct, "x": round(offset_pct, 2)}
+            )
+            offset_pct += pct
+        low_share = round(summary["risk_mix"].get("LOW", 0) * 100 / mix_total) if mix_total else 0
+
+        canonical_url = f"{cfg.public_base_url}{hub_url('', code, page)}"
+        base_hub = hub_url(cfg.public_base_url, code)
+        jsonld = [
+            {
+                "@context": "https://schema.org",
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                    {"@type": "ListItem", "position": 1, "name": "Lookup", "item": f"{cfg.public_base_url}/"},
+                    {"@type": "ListItem", "position": 2, "name": "Carriers by state", "item": f"{cfg.public_base_url}/carriers"},
+                    {"@type": "ListItem", "position": 3, "name": f"{state_name} carriers", "item": base_hub},
+                ],
+            },
+            {
+                "@context": "https://schema.org",
+                "@type": "CollectionPage",
+                "name": f"Active motor carriers in {state_name}",
+                "url": canonical_url,
+                "mainEntity": {
+                    "@type": "ItemList",
+                    "numberOfItems": counts["active"],
+                    "itemListOrder": "https://schema.org/ItemListOrderDescending",
+                    "itemListElement": [
+                        {
+                            "@type": "ListItem",
+                            "position": row["rank"],
+                            "url": f"{cfg.public_base_url}/carrier/{row['dot_number']}",
+                            "name": row["legal_name"],
+                        }
+                        for row in rows
+                    ],
+                },
+            },
+        ]
+        return templates.TemplateResponse(
+            request=request,
+            name="state_hub.html",
+            context={
+                "canonical_url": canonical_url,
+                "state_code": code,
+                "state_name": state_name,
+                "counts": counts,
+                "summary": summary,
+                "rows": rows,
+                "page": page,
+                "total_pages": total_pages,
+                "page_size": HUB_PAGE_SIZE,
+                "prev_url": hub_url("", code, page - 1) if page > 1 else None,
+                "next_url": hub_url("", code, page + 1) if page < total_pages else None,
+                "risk_mix": risk_mix,
+                "low_share": low_share,
+                "us_states": US_STATES,
+                "jsonld": jsonld,
+                "noindex": counts["active"] == 0,
+                "disclaimer": RISK_DISCLAIMER,
+            },
+        )
+
+    # =========================================================================
     # SEO & AI-Agent Discovery (/robots.txt, /sitemap.xml, /llms.txt)
     # =========================================================================
 
@@ -744,7 +941,11 @@ def create_app(
             "User-agent: *\n"
             "Allow: /\n"
             "Disallow: /api/v1/leads\n"
-            f"\nSitemap: {cfg.public_base_url}/sitemap.xml\n"
+            # Free-text search pages are an unbounded crawl space that proxies FMCSA;
+            # crawlers reach every carrier through the hubs and sitemap shards instead.
+            "Disallow: /search\n"
+            f"\nSitemap: {cfg.public_base_url}/sitemap-index.xml\n"
+            f"Sitemap: {cfg.public_base_url}/sitemap.xml\n"
         )
         return PlainTextResponse(body, media_type="text/plain; charset=utf-8")
 
@@ -753,6 +954,7 @@ def create_app(
         today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         static_entries = [
             (f"{cfg.public_base_url}/", today_iso, "daily", "1.0"),
+            (f"{cfg.public_base_url}/carriers", today_iso, "daily", "0.9"),
             (f"{cfg.public_base_url}/batch", today_iso, "weekly", "0.9"),
             (f"{cfg.public_base_url}/docs", today_iso, "weekly", "0.8"),
             (f"{cfg.public_base_url}/llms.txt", today_iso, "weekly", "0.7"),
@@ -794,6 +996,46 @@ def create_app(
         )
         return Response(content=xml_doc, media_type="application/xml; charset=utf-8")
 
+    # Sharded sitemaps for the full seeded carrier catalog (25k+ URLs).
+    shard_size = max(1, min(50_000, int(cfg.sitemap_shard_size)))
+
+    def _xml(body: str) -> Response:
+        return Response(content=body, media_type="application/xml; charset=utf-8")
+
+    def _xml_not_found() -> Response:
+        return PlainTextResponse("Not Found", status_code=404)
+
+    @app.get("/sitemap-index.xml", include_in_schema=False)
+    def sitemap_index_xml() -> Response:
+        entries: list[tuple[str, str | None]] = [
+            (f"{cfg.public_base_url}/sitemaps/core.xml", iso_date(None))
+        ]
+        for page, lastmod in enumerate(database.get_sitemap_shard_lastmods(shard_size), start=1):
+            entries.append(
+                (f"{cfg.public_base_url}/sitemaps/carriers-{page}.xml", iso_date(lastmod))
+            )
+        return _xml(build_sitemap_index(entries))
+
+    @app.get("/sitemaps/core.xml", include_in_schema=False)
+    def sitemap_core_xml() -> Response:
+        active_states = [
+            code
+            for code, count in database.get_state_counts().items()
+            if code in STATE_NAMES and count["active"] > 0
+        ]
+        return _xml(build_urlset(core_sitemap_entries(cfg.public_base_url, active_states)))
+
+    @app.get("/sitemaps/carriers-{page}.xml", include_in_schema=False)
+    def sitemap_carrier_shard(page: str) -> Response:
+        page_no = parse_page_number(page)
+        if page_no is None:
+            return _xml_not_found()
+        total_pages = page_count(database.count_sitemap_carriers(), shard_size)
+        if page_no > total_pages:
+            return _xml_not_found()
+        rows = database.get_sitemap_shard(page_no, shard_size)
+        return _xml(build_urlset(carrier_shard_entries(cfg.public_base_url, rows)))
+
     @app.get("/llms.txt", response_class=PlainTextResponse, include_in_schema=False)
     async def llms_txt() -> PlainTextResponse:
         content = f"""# CarrierShield by VelaGrid
@@ -806,6 +1048,9 @@ def create_app(
 ## Web Pages
 - Carrier Lookup Home: {cfg.public_base_url}/
 - Programmatic Carrier Report: {cfg.public_base_url}/carrier/{{dot_number}}
+- Carrier Directory by State: {cfg.public_base_url}/carriers
+- State Hub (active carriers, largest fleets first): {cfg.public_base_url}/carriers/{{ST}}?page={{n}}
+- Sitemap Index: {cfg.public_base_url}/sitemap-index.xml
 - Batch USDOT Screener (up to 20 DOTs + CSV export): {cfg.public_base_url}/batch
 - OpenAPI Documentation: {cfg.public_base_url}/docs
 - Privacy Policy: {cfg.public_base_url}/privacy
@@ -836,6 +1081,20 @@ def create_app(
 Data is sourced from public U.S. DOT / FMCSA Socrata Open Data (`data.transportation.gov/resource/az4n-8mr2.json`, with insurance `c5y8-a4uz`, authority orders `wb4f-neki` and crashes `aayw-vxb3`) and cached for 12 hours. Scores are an automated verification aid only and not legal advice or insurance verification.
 """
         return PlainTextResponse(content, media_type="text/plain; charset=utf-8")
+
+    # IndexNow ownership proof. Registered last so /robots.txt and /llms.txt win.
+    @app.get("/{key}.txt", response_class=PlainTextResponse, include_in_schema=False)
+    async def indexnow_key_file(key: str) -> PlainTextResponse:
+        configured = cfg.indexnow_key
+        if not configured or not hmac.compare_digest(
+            key.encode("utf-8", "surrogateescape"), configured.encode("utf-8")
+        ):
+            return PlainTextResponse("Not Found", status_code=404)
+        return PlainTextResponse(
+            configured,
+            media_type="text/plain; charset=utf-8",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
 
     return app
 

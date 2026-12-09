@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -10,6 +11,55 @@ SOCRATA_RESOURCE_ROOT = "https://data.transportation.gov/resource"
 DEFAULT_INSURANCE_URL = f"{SOCRATA_RESOURCE_ROOT}/c5y8-a4uz.json"
 DEFAULT_REVOCATIONS_URL = f"{SOCRATA_RESOURCE_ROOT}/wb4f-neki.json"
 DEFAULT_CRASHES_URL = f"{SOCRATA_RESOURCE_ROOT}/aayw-vxb3.json"
+
+
+# IndexNow spec: 8-128 characters from a-z, A-Z, 0-9 and "-".
+INDEXNOW_KEY_RE = re.compile(r"^[A-Za-z0-9-]{8,128}$")
+DEFAULT_SITEMAP_SHARD_SIZE = 5000
+# sitemaps.org protocol hard limit per <urlset>.
+MAX_SITEMAP_SHARD_SIZE = 50_000
+# Only these keys are read from a local .env by the CLIs; real env vars always win.
+ENV_FILE_KEYS: frozenset[str] = frozenset(
+    {"SOCRATA_APP_TOKEN", "SOCRATA_BASE_URL", "DATABASE_PATH", "PUBLIC_BASE_URL", "INDEXNOW_KEY"}
+)
+
+
+def load_env_file(path: str = ".env", keys: frozenset[str] = ENV_FILE_KEYS) -> list[str]:
+    """Copy allow-listed KEY=VALUE pairs from a dotenv file into os.environ.
+
+    Used by the command-line tools (the server gets its env from Docker). Existing
+    environment variables are never overridden. Returns the names that were set,
+    never their values.
+    """
+    loaded: list[str] = []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except OSError:
+        return loaded
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        name, _, value = stripped.partition("=")
+        name = name.strip()
+        if name.startswith("export "):
+            name = name[len("export ") :].strip()
+        if name not in keys or os.environ.get(name, "").strip():
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if value:
+            os.environ[name] = value
+            loaded.append(name)
+    return loaded
+
+
+def normalize_indexnow_key(raw: str | None) -> str:
+    """Return the key when it satisfies the IndexNow format, otherwise ''."""
+    candidate = (raw or "").strip()
+    return candidate if INDEXNOW_KEY_RE.fullmatch(candidate) else ""
 
 
 def _env_float(name: str, default: float) -> float:
@@ -73,6 +123,10 @@ class Settings:
     supplemental_timeout_seconds: float = 6.0
     # How soon a dataset that was unavailable on the last lookup is retried.
     supplemental_retry_seconds: float = 300.0
+    # pSEO: carrier URLs per /sitemaps/carriers-{page}.xml shard.
+    sitemap_shard_size: int = DEFAULT_SITEMAP_SHARD_SIZE
+    # IndexNow ownership key served at /{key}.txt ('' disables the route).
+    indexnow_key: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -108,6 +162,14 @@ class Settings:
             supplemental_enabled=_env_bool("SUPPLEMENTAL_ENABLED", True),
             supplemental_timeout_seconds=_env_float("SUPPLEMENTAL_TIMEOUT_SECONDS", 6.0),
             supplemental_retry_seconds=_env_float("SUPPLEMENTAL_RETRY_SECONDS", 300.0),
+            sitemap_shard_size=max(
+                1,
+                min(
+                    MAX_SITEMAP_SHARD_SIZE,
+                    _env_int("SITEMAP_SHARD_SIZE", DEFAULT_SITEMAP_SHARD_SIZE),
+                ),
+            ),
+            indexnow_key=normalize_indexnow_key(os.getenv("INDEXNOW_KEY")),
         )
 
 

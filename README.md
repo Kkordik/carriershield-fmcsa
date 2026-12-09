@@ -16,6 +16,7 @@ Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census
   - `POST /api/v1/batch` — Up to 20 USDOT numbers per request
   - `POST /api/v1/leads` — Rate-limited Pro API & Watchlist lead capture (supports optional `PRO_CHECKOUT_URL`)
 - **SEO & AI Discovery**: `/robots.txt`, dynamic `/sitemap.xml` (populated from cached/viewed carriers), and `/llms.txt`.
+- **Programmatic SEO**: `/carriers` state directory and `/carriers/{ST}` hubs (active carriers, largest fleets first, 50 per page), a sharded `/sitemap-index.xml` → `/sitemaps/core.xml` + `/sitemaps/carriers-{n}.xml` (5,000 URLs per shard, ordered by USDOT), and IndexNow support (`/{INDEXNOW_KEY}.txt`).
 - **Security Hardening**: Strict SoQL input whitelisting & escaping, Jinja2 `autoescape=True`, safe JSON-LD serialization, strict CSP (`script-src 'self'`), security headers, token-bucket rate limiting, salted IP hashing, and non-root Docker runtime.
 
 ## Risk Engine Rules (Deterministic 0–100)
@@ -53,6 +54,22 @@ cp .env.example .env
 ```bash
 .venv/bin/pytest -v
 ```
+
+## Programmatic SEO Seeding & IndexNow
+
+```bash
+# Seed active interstate carriers from FMCSA az4n-8mr2 (keyset paging, one SQLite
+# transaction per page; cached insurance/revocation/crash enrichment is preserved).
+python -m app.seed_pseo --limit 25000 --batch-size 1000
+python -m app.seed_pseo --limit 2000 --state TX --min-power-units 5 --dry-run
+
+# Ping IndexNow after seeding (needs INDEXNOW_KEY; the app serves /{key}.txt).
+python -m app.ping_indexnow --from-db --limit 10000 --dry-run
+python -m app.ping_indexnow --urls https://carriershield.velagridlabs.com/carriers/TX
+```
+
+Both CLIs read `SOCRATA_APP_TOKEN`, `DATABASE_PATH` and `INDEXNOW_KEY` from the environment or a local `.env`; key values are never printed.
+In Docker: `docker compose exec carriershield python -m app.seed_pseo --limit 25000`.
 
 ## Docker Deployment (Behind Caddy)
 

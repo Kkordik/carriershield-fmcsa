@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+
+{% block title %}{{ state_name }} Trucking Companies — Active USDOT Carriers{% if page > 1 %} (Page {{ page }}){% endif %} | CarrierShield{% endblock %}
+{% block description %}{{ "{:,}".format(counts.active) }} active FMCSA motor carriers based in {{ state_name }} ({{ state_code }}), largest fleets first. Check USDOT status, power units and a transparent 0–100 double-brokering risk score.{% endblock %}
+{% block og_title %}Active Motor Carriers in {{ state_name }} | CarrierShield{% endblock %}
+{% block og_description %}{{ "{:,}".format(counts.active) }} active {{ state_name }} carriers · {{ "{:,}".format(summary.power_units) }} power units · FMCSA census data with deterministic risk scores.{% endblock %}
+
+{% block head_extra %}
+<script type="application/ld+json">{{ jsonld | safe_jsonld }}</script>
+{% if prev_url %}<link rel="prev" href="{{ prev_url }}">{% endif %}
+{% if next_url %}<link rel="next" href="{{ next_url }}">{% endif %}
+{% endblock %}
+
+{% block content %}
+<section class="page-head page-head-grid hub-head">
+  <div class="container">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Lookup</a><span aria-hidden="true">/</span><a href="/carriers">Carriers</a><span aria-hidden="true">/</span><span>{{ state_name }}</span></nav>
+
+    <div class="hub-grid">
+      <div class="hub-copy">
+        <span class="live-pill"><span class="pulse-dot" aria-hidden="true"></span>Active · FMCSA census</span>
+        <h1>{{ state_name }} motor carriers</h1>
+        <p class="page-lead">Active carriers based in {{ state_code }}, largest fleets first.</p>
+
+        <form action="/search" method="get" class="search-bar" role="search" aria-label="Search {{ state_name }} carriers">
+          <label class="search-field">
+            <svg class="icon search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+            <input type="text" name="q" class="search-input" data-search-input placeholder="USDOT or {{ state_code }} carrier name" required minlength="2" maxlength="80" autocomplete="off" aria-label="USDOT number or carrier name" aria-keyshortcuts="/">
+            <kbd class="kbd" aria-hidden="true">/</kbd>
+          </label>
+          <select name="state" class="search-state" aria-label="State filter">
+            <option value="">All states</option>
+            {% for st in us_states %}
+            <option value="{{ st }}" {% if state_code == st %}selected{% endif %}>{{ st }}</option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="btn btn-primary search-btn">Screen</button>
+        </form>
+      </div>
+
+      <aside class="hub-instrument" aria-label="{{ state_name }} carrier summary">
+        <div class="hub-instrument-bar">
+          <span class="state-badge mono">{{ state_code }}</span>
+          <span class="hub-instrument-label">Fleet snapshot</span>
+        </div>
+        <dl class="hub-kpis">
+          <div><dt>Active</dt><dd class="mono">{{ "{:,}".format(counts.active) }}</dd></div>
+          <div><dt>Interstate</dt><dd class="mono">{{ "{:,}".format(counts.interstate) }}</dd></div>
+          <div><dt>Power units</dt><dd class="mono">{{ "{:,}".format(summary.power_units) }}</dd></div>
+        </dl>
+        <div class="risk-mix">
+          <div class="risk-mix-head">
+            <span>Risk mix</span>
+            <span class="mono">{{ low_share }}% low risk</span>
+          </div>
+          <svg class="risk-mix-bar" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="Risk tiers: {% for tier in risk_mix %}{{ tier.level }} {{ tier.count }}{% if not loop.last %}, {% endif %}{% endfor %}">
+            <rect class="risk-mix-track" width="100" height="10"/>
+            {% for tier in risk_mix %}{% if tier.count %}<rect class="risk-seg risk-seg-{{ tier.lower }}" x="{{ tier.x }}" width="{{ tier.pct }}" height="10"/>{% endif %}{% endfor %}
+          </svg>
+          <ul class="risk-mix-key">
+            {% for tier in risk_mix %}
+            <li><span class="key-dot risk-key-{{ tier.lower }}" aria-hidden="true"></span>{{ tier.level | title }} <span class="mono">{{ "{:,}".format(tier.count) }}</span></li>
+            {% endfor %}
+          </ul>
+        </div>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<section class="section section-tight">
+  <div class="container">
+    <div class="panel hub-panel">
+      <div class="panel-head">
+        <div>
+          <h2>Largest active fleets</h2>
+          <p class="section-sub">Sorted by power units, then USDOT number.</p>
+        </div>
+        {% if total_pages %}<span class="count-chip mono">Page {{ page }} / {{ total_pages }}</span>{% endif %}
+      </div>
+
+      {% if rows %}
+      <ol class="hub-list">
+        {% for row in rows %}
+        <li class="hub-row">
+          <span class="hub-rank mono">{{ row.rank }}</span>
+          <div class="hub-id">
+            <a class="hub-name" href="/carrier/{{ row.dot_number }}">{{ row.legal_name }}</a>
+            <span class="hub-meta"><span class="mono">USDOT {{ row.dot_number }}</span>{% if row.phy_city %} · {{ row.phy_city | title }}{% endif %}{% if row.carrier_operation == "A" %} · <span class="op-chip">Interstate</span>{% endif %}</span>
+          </div>
+          <div class="hub-fleet">
+            <span class="hub-units mono">{{ "{:,}".format(row.power_units) }} <span class="muted">units</span></span>
+            <svg class="tile-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="tile-bar-track" width="100" height="4" rx="2"/><rect class="tile-bar-fill" width="{{ row.bar_pct }}" height="4" rx="2"/></svg>
+          </div>
+          <div class="hub-risk">
+            <span class="hub-score mono">{{ row.risk_score }}</span>
+            <span class="badge badge-{{ row.risk_level_lower }}">{{ row.risk_level }}</span>
+          </div>
+          <a class="hub-go" href="/carrier/{{ row.dot_number }}" aria-label="Open USDOT {{ row.dot_number }} report" tabindex="-1">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </a>
+        </li>
+        {% endfor %}
+      </ol>
+
+      {% if total_pages > 1 %}
+      <nav class="pager" aria-label="Pagination">
+        {% if prev_url %}<a class="btn btn-secondary btn-sm" href="{{ prev_url }}" rel="prev">← Prev</a>{% else %}<span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true">← Prev</span>{% endif %}
+        <span class="pager-pages">
+          {% set window_start = [1, page - 2] | max %}
+          {% set window_end = [total_pages, page + 2] | min %}
+          {% if window_start > 1 %}<a class="pager-num mono" href="/carriers/{{ state_code }}">1</a>{% if window_start > 2 %}<span class="pager-gap">…</span>{% endif %}{% endif %}
+          {% for n in range(window_start, window_end + 1) %}
+          {% if n == page %}<span class="pager-num pager-current mono" aria-current="page">{{ n }}</span>{% else %}<a class="pager-num mono" href="/carriers/{{ state_code }}{% if n > 1 %}?page={{ n }}{% endif %}">{{ n }}</a>{% endif %}
+          {% endfor %}
+          {% if window_end < total_pages %}{% if window_end < total_pages - 1 %}<span class="pager-gap">…</span>{% endif %}<a class="pager-num mono" href="/carriers/{{ state_code }}?page={{ total_pages }}">{{ total_pages }}</a>{% endif %}
+        </span>
+        {% if next_url %}<a class="btn btn-secondary btn-sm" href="{{ next_url }}" rel="next">Next →</a>{% else %}<span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true">Next →</span>{% endif %}
+      </nav>
+      {% endif %}
+      {% else %}
+      <div class="rec-empty">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+        <div><strong>No {{ state_name }} carriers cached yet.</strong>Search any USDOT number or carrier name above for a live FMCSA lookup.</div>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="disclaimer-box">
+      <strong>Verification disclaimer:</strong> {{ disclaimer }}
+    </div>
+  </div>
+</section>
+{% endblock %}
