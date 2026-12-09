@@ -160,7 +160,7 @@
 
     <details class="rules-drawer reveal" id="rules-drawer" data-rules-drawer>
       <summary>
-        <span>Inspect all 12 scoring rules &amp; tier thresholds</span>
+        <span>Inspect all 24 scoring rules &amp; tier thresholds</span>
         <svg class="icon drawer-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
       </summary>
       <div class="drawer-body">
@@ -189,6 +189,21 @@
               <tr class="group"><th colspan="3" scope="colgroup">Contact</th></tr>
               <tr><td class="code">ADDRESS_OR_PHONE_GAP</td><td>PO Box or incomplete address, undeliverable flag, or no phone</td><td class="pts pos">+10</td></tr>
               <tr><td class="code">FREE_WEBMAIL_DOMAIN</td><td>Registered email on a consumer webmail domain</td><td class="pts pos">+8</td></tr>
+            </tbody>
+            <tbody id="rules-records" data-rule-group="records">
+              <tr class="group"><th colspan="3" scope="colgroup">Insurance, authority &amp; crashes (scored only when the dataset responds)</th></tr>
+              <tr><td class="code">BIPD_INSURANCE_CANCELLED</td><td>BMC-35 cancellation in effect, no replacement filing</td><td class="pts pos">+25</td></tr>
+              <tr><td class="code">BIPD_BELOW_FEDERAL_MINIMUM</td><td>Highest BIPD limit under $300,000</td><td class="pts pos">+20</td></tr>
+              <tr><td class="code">BIPD_CANCELLATION_PENDING</td><td>BMC-35 cancellation with a future effective date</td><td class="pts pos">+10</td></tr>
+              <tr><td class="code">BIPD_BELOW_750K</td><td>Highest BIPD limit $300,000–$749,999</td><td class="pts pos">+6</td></tr>
+              <tr><td class="code">INVOLUNTARY_SUSPENSION_ACTIVE</td><td>Involuntary suspension in effect, served within 12 months</td><td class="pts pos">+25</td></tr>
+              <tr><td class="code">INVOLUNTARY_SUSPENSION_PENDING</td><td>Involuntary suspension notice not yet effective</td><td class="pts pos">+15</td></tr>
+              <tr><td class="code">INVOLUNTARY_SUSPENSION_REFILED</td><td>Suspension notice, BIPD refiled afterwards</td><td class="pts pos">+8</td></tr>
+              <tr><td class="code">INVOLUNTARY_SUSPENSION_HISTORICAL</td><td>Involuntary suspension served 12–24 months ago</td><td class="pts pos">+6</td></tr>
+              <tr><td class="code">VOLUNTARY_SUSPENSION_RECENT</td><td>Voluntary suspension within 12 months</td><td class="pts pos">+5</td></tr>
+              <tr><td class="code">FATAL_CRASH_24M</td><td>Fatal crash in 24 months, ≥ 1 per 100 power units</td><td class="pts pos">+15</td></tr>
+              <tr><td class="code">ELEVATED_CRASH_RATE_24M</td><td>≥ 25 crashes per 100 power units (min. 3)</td><td class="pts pos">+12</td></tr>
+              <tr><td class="code">ABOVE_AVERAGE_CRASH_RATE_24M</td><td>≥ 15 crashes per 100 power units (min. 3)</td><td class="pts pos">+6</td></tr>
             </tbody>
           </table>
         </div>

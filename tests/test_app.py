@@ -350,15 +350,23 @@ def _build_test_client(
     upstream_status: int = 200,
     rate_limit_leads_rpm: int = 5,
     pro_checkout_url: str = "https://checkout.example.com/carriershield-pro",
+    supplemental: dict[str, Any] | None = None,
 ) -> tuple[TestClient, dict[str, int]]:
+    """Mocked app. Census (az4n-8mr2) calls are counted in ``upstream_calls``; the
+    supplemental datasets are routed to ``tests.supplemental_mock`` and counted separately."""
+    from tests.supplemental_mock import SUPPLEMENTAL_DATASET_IDS, supplemental_response
+
     store = records if records is not None else {
         "264184": SAMPLE_SCHNEIDER,
         "5841326": SAMPLE_RISKY_NEW,
         "777777": SAMPLE_XSS_CARRIER,
     }
-    call_counter = {"upstream_calls": 0}
+    call_counter = {"upstream_calls": 0, "supplemental_calls": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if any(ds in request.url.path for ds in SUPPLEMENTAL_DATASET_IDS):
+            call_counter["supplemental_calls"] += 1
+            return supplemental_response(request, supplemental or {})
         call_counter["upstream_calls"] += 1
         if upstream_status != 200:
             return httpx.Response(upstream_status, json={"message": "upstream failure"})

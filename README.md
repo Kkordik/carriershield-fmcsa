@@ -11,7 +11,7 @@ Powered by live public U.S. DOT / FMCSA Socrata Open Data (`https://data.transpo
 - **Batch USDOT Screener (`/batch`)**: Paste up to 20 USDOT numbers for one-shot batch FMCSA screening and RFC-4180 CSV export (with spreadsheet formula-injection neutralization).
 - **Production REST API (`/docs`)**:
   - `GET /api/v1/health` — Database and Socrata configuration health (never exposes secrets)
-  - `GET /api/v1/carrier/{dot_number}` — Single carrier profile + risk breakdown
+  - `GET /api/v1/carrier/{dot_number}` — Single carrier profile + risk breakdown, enriched in parallel with FMCSA insurance filings (`c5y8-a4uz`), authority suspension orders (`wb4f-neki`) and 24-month crash history (`aayw-vxb3`). Per-dataset status is in `datasets`; a failing dataset is reported `unavailable`, never fails the lookup and never adds risk points. Schemas and rule calibration: [`docs/SOCRATA_SCHEMAS.md`](docs/SOCRATA_SCHEMAS.md)
   - `GET /api/v1/search?q=...&state=...&limit=20` — Hardened carrier search
   - `POST /api/v1/batch` — Up to 20 USDOT numbers per request
   - `POST /api/v1/leads` — Rate-limited Pro API & Watchlist lead capture (supports optional `PRO_CHECKOUT_URL`)

@@ -1,18 +1,39 @@
-"""FMCSA Socrata Open Data API client (dataset az4n-8mr2) with strict SoQL hardening and caching."""
+"""FMCSA Socrata Open Data API client with strict SoQL hardening and caching.
+
+Census dataset az4n-8mr2 is the primary record. Insurance (c5y8-a4uz), authority
+revocation/suspension orders (wb4f-neki) and crash reports (aayw-vxb3) are fetched in
+parallel as best-effort enrichment: any of them failing leaves the lookup intact.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import calendar
+import contextlib
 import logging
 import re
+import time
 from datetime import date, datetime, timezone
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 
 from app.config import Settings
-from app.db import Database
-from app.models import CarrierProfile, CarrierResponse, SearchResultItem
+from app.db import CachedCarrier, Database
+from app.models import (
+    CarrierProfile,
+    CarrierResponse,
+    CrashRecord,
+    CrashSummary,
+    DatasetFetchStatus,
+    InsuranceFiling,
+    InsuranceSummary,
+    RevocationOrder,
+    RevocationSummary,
+    SearchResultItem,
+    SupplementalData,
+)
 from app.risk_engine import evaluate_carrier_risk, parse_fmcsa_date
 
 logger = logging.getLogger(__name__)
@@ -28,6 +49,10 @@ class FMCSANotFoundError(LookupError):
 
 class FMCSAUpstreamError(RuntimeError):
     """Raised when FMCSA Socrata API fails after retries and no fallback cache exists."""
+
+
+class SupplementalUnavailableError(RuntimeError):
+    """A supplemental dataset request failed; the dataset is reported as unavailable."""
 
 
 # ASCII digits only: \d would also accept Unicode digits that Socrata rejects.
@@ -336,18 +361,345 @@ def normalize_carrier(raw: dict[str, Any], *, as_of: date | None = None) -> Carr
     )
 
 
+# =============================================================================
+# Supplemental datasets: live-verified schemas (see docs/SOCRATA_SCHEMAS.md)
+# =============================================================================
+
+INSURANCE_ROW_LIMIT = 200
+REVOCATION_ROW_LIMIT = 200
+CRASH_RECENT_LIMIT = 25
+CRASH_GROUP_LIMIT = 500
+CRASH_WINDOW_MONTHS = 24
+MAX_FILINGS_KEPT = 60
+MAX_ORDERS_KEPT = 40
+
+INS_FORM_LABELS: dict[str, str] = {
+    "BMC-91": "BIPD liability insurance",
+    "BMC-91X": "BIPD liability insurance",
+    "BMC-35": "BIPD cancellation notice",
+    "BMC-34": "Cargo insurance",
+    "BMC-83": "Cargo surety bond",
+    "BMC-82": "Surety bond",
+    "BMC-84": "Broker surety bond",
+    "BMC-85": "Broker trust fund",
+}
+
+INS_TYPE_CATEGORIES: dict[str, str] = {
+    "1": "bipd",
+    "2": "cargo",
+    "3": "bond",
+    "4": "trust_fund",
+}
+
+CRASH_SELECT = (
+    "crash_id,report_date,report_state,report_number,city,location,fatalities,injuries,"
+    "tow_away,federal_recordable,hazmat_released,vehicles_in_accident"
+)
+CRASH_GROUP_FIELDS = "fatalities,injuries,tow_away,federal_recordable"
+
+
+def _normalize_dot_text(raw: Any) -> str:
+    """Socrata stores these as text; tolerate zero padding and whitespace on read."""
+    text = str(raw or "").strip()
+    if not text or not text.isascii() or not text.isdigit():
+        return ""
+    return text.lstrip("0") or "0"
+
+
+def _money(raw: Any) -> int | None:
+    text = str(raw if raw is not None else "").strip().replace(",", "").replace("$", "")
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    if value != value or value < 0 or value > 1e12:  # NaN / negative / absurd
+        return None
+    return int(round(value))
+
+
+def _bounded_int(raw: Any, *, upper: int = 999) -> int:
+    value = _clean_int(raw, 0)
+    return min(value, upper)
+
+
+def _yes(raw: Any) -> bool:
+    return str(raw or "").strip().upper() in {"Y", "YES", "TRUE", "1"}
+
+
+def _minus_months(day: date, months: int) -> date:
+    total = day.year * 12 + (day.month - 1) - months
+    year, month0 = divmod(total, 12)
+    last_day = calendar.monthrange(year, month0 + 1)[1]
+    return date(year, month0 + 1, min(day.day, last_day))
+
+
+def parse_insurance_rows(
+    rows: list[dict[str, Any]],
+    dot_number: str,
+    *,
+    truncated: bool = False,
+) -> InsuranceSummary:
+    """Normalize c5y8-a4uz rows (deduplicated; the live dataset repeats identical rows)."""
+    seen: set[tuple[Any, ...]] = set()
+    filings: list[InsuranceFiling] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_dot = _normalize_dot_text(row.get("usdot_number"))
+        if row_dot and row_dot != dot_number:
+            continue
+        form = (_clean_str(row.get("ins_form_code")) or "").upper() or None
+        type_code = _clean_str(row.get("ins_type_code"))
+        if form == "BMC-35":
+            category = "bipd_cancellation"
+        else:
+            category = INS_TYPE_CATEGORIES.get(type_code or "", "other")
+        filing = InsuranceFiling(
+            docket_number=_clean_str(row.get("docket_number")),
+            form_code=form,
+            form_label=INS_FORM_LABELS.get(form or "", "Insurance filing"),
+            type_code=type_code,
+            class_code=_clean_str(row.get("ins_class_code")),
+            category=category,
+            max_coverage_usd=_money(row.get("max_cov_amount")),
+            underlying_limit_usd=_money(row.get("underl_lim_amount")),
+            policy_number=_clean_str(row.get("policy_no")),
+            effective_date=_format_iso_date(row.get("effective_date")),
+            transaction_date=_format_iso_date(row.get("trans_date")),
+            insurer_name=_clean_str(row.get("insurance_company_name")),
+        )
+        key = tuple(filing.model_dump().values())
+        if key in seen:
+            continue
+        seen.add(key)
+        filings.append(filing)
+
+    filings.sort(
+        key=lambda f: (f.transaction_date or "", f.effective_date or "", f.max_coverage_usd or 0),
+        reverse=True,
+    )
+    bipd = [f for f in filings if f.category == "bipd"]
+    bipd_amounts = [f.max_coverage_usd for f in bipd if f.max_coverage_usd is not None]
+    trans_dates = [f.transaction_date for f in filings if f.transaction_date]
+    return InsuranceSummary(
+        status="ok",
+        total_filings=len(filings),
+        bipd_filings=len(bipd),
+        max_bipd_coverage_usd=max(bipd_amounts) if bipd_amounts else None,
+        cargo_filings=sum(1 for f in filings if f.category == "cargo"),
+        bond_filings=sum(1 for f in filings if f.category in {"bond", "trust_fund"}),
+        cancellation_notices=sum(1 for f in filings if f.category == "bipd_cancellation"),
+        latest_transaction_date=max(trans_dates) if trans_dates else None,
+        truncated=truncated or len(filings) > MAX_FILINGS_KEPT,
+        filings=filings[:MAX_FILINGS_KEPT],
+    )
+
+
+def _order_kind(description: str) -> str:
+    text = description.lower()
+    if "involuntary" in text:
+        return "involuntary"
+    if "voluntary" in text:
+        return "voluntary"
+    if "revoc" in text or "revok" in text:
+        return "revocation"
+    return "other"
+
+
+def parse_revocation_rows(
+    rows: list[dict[str, Any]],
+    dot_number: str,
+    *,
+    truncated: bool = False,
+) -> RevocationSummary:
+    """Normalize wb4f-neki rows; identical orders (up to ~50 copies live) collapse to one."""
+    by_key: dict[tuple[Any, ...], RevocationOrder] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_dot = _normalize_dot_text(row.get("usdot_number"))
+        if row_dot and row_dot != dot_number:
+            continue
+        description = _clean_str(row.get("order1_type_desc")) or "Unspecified order"
+        order = RevocationOrder(
+            docket_number=_clean_str(row.get("docket_number")),
+            authority_type=_clean_str(row.get("op_auth_type")),
+            order_type=description,
+            kind=_order_kind(description),
+            serve_date=_format_iso_date(row.get("order1_serve_date")),
+            effective_date=_format_iso_date(row.get("order1_effective_date")),
+        )
+        key = (
+            order.docket_number,
+            order.authority_type,
+            order.order_type,
+            order.serve_date,
+            order.effective_date,
+        )
+        if key in by_key:
+            by_key[key].duplicate_rows += 1
+        else:
+            by_key[key] = order
+
+    orders = sorted(by_key.values(), key=lambda o: o.serve_date or "", reverse=True)
+    serve_dates = [o.serve_date for o in orders if o.serve_date]
+    return RevocationSummary(
+        status="ok",
+        total_orders=len(orders),
+        involuntary_orders=sum(1 for o in orders if o.kind in {"involuntary", "revocation"}),
+        voluntary_orders=sum(1 for o in orders if o.kind == "voluntary"),
+        latest_serve_date=max(serve_dates) if serve_dates else None,
+        truncated=truncated or len(orders) > MAX_ORDERS_KEPT,
+        orders=orders[:MAX_ORDERS_KEPT],
+    )
+
+
+def parse_crash_rows(
+    group_rows: list[dict[str, Any]],
+    recent_rows: list[dict[str, Any]],
+    dot_number: str,
+    *,
+    window_start: date,
+    window_end: date,
+) -> CrashSummary:
+    """Build a 24-month crash summary from aayw-vxb3.
+
+    ``group_rows`` are server-side aggregates (one row per distinct fatalities/injuries/
+    tow_away combination with a ``crash_count``) so totals stay exact even for fleets
+    with hundreds of crashes, while ``recent_rows`` holds the newest crash records.
+    """
+    total = fatal = injury = injury_only = tow = fatalities = injuries = 0
+    for row in group_rows:
+        if not isinstance(row, dict):
+            continue
+        count = _clean_int(row.get("crash_count"), 0)
+        if count <= 0:
+            continue
+        fat = _bounded_int(row.get("fatalities"))
+        inj = _bounded_int(row.get("injuries"))
+        total += count
+        fatalities += fat * count
+        injuries += inj * count
+        if fat > 0:
+            fatal += count
+        if inj > 0:
+            injury += count
+            if fat == 0:
+                injury_only += count
+        if _yes(row.get("tow_away")):
+            tow += count
+
+    recent: list[CrashRecord] = []
+    seen_ids: set[str] = set()
+    for row in recent_rows:
+        if not isinstance(row, dict):
+            continue
+        row_dot = _normalize_dot_text(row.get("dot_number"))
+        if row_dot and row_dot != dot_number:
+            continue
+        crash_id = _clean_str(row.get("crash_id"))
+        if not crash_id or crash_id in seen_ids:
+            continue
+        seen_ids.add(crash_id)
+        vehicles_raw = _clean_str(row.get("vehicles_in_accident"))
+        recent.append(
+            CrashRecord(
+                crash_id=crash_id,
+                report_date=_format_iso_date(row.get("report_date")),
+                report_state=_clean_str(row.get("report_state")),
+                city=_clean_str(row.get("city")),
+                location=_clean_str(row.get("location")),
+                report_number=_clean_str(row.get("report_number")),
+                fatalities=_bounded_int(row.get("fatalities")),
+                injuries=_bounded_int(row.get("injuries")),
+                tow_away=_yes(row.get("tow_away")),
+                federal_recordable=_yes(row.get("federal_recordable")),
+                hazmat_released=_yes(row.get("hazmat_released")),
+                vehicles_in_accident=_bounded_int(vehicles_raw) if vehicles_raw else None,
+            )
+        )
+    recent.sort(key=lambda c: (c.report_date or "", c.crash_id), reverse=True)
+    # If aggregates failed to parse but records exist, never under-report below them.
+    total = max(total, len(recent))
+    return CrashSummary(
+        status="ok",
+        window_months=CRASH_WINDOW_MONTHS,
+        window_start=window_start.isoformat(),
+        window_end=window_end.isoformat(),
+        total_crashes=total,
+        fatal_crashes=fatal,
+        injury_crashes=injury,
+        nonfatal_injury_crashes=injury_only,
+        tow_away_crashes=tow,
+        fatalities=fatalities,
+        injuries=injuries,
+        recent=recent[:CRASH_RECENT_LIMIT],
+    )
+
+
+def merge_supplemental(
+    previous: SupplementalData | None,
+    fresh: SupplementalData,
+) -> SupplementalData:
+    """Prefer fresh 'ok' data; keep a previous 'ok' dataset when the refresh failed."""
+    if previous is None:
+        return fresh
+    merged = fresh.model_copy(deep=True)
+    for name in ("insurance", "revocations", "crashes"):
+        new_part = getattr(fresh, name)
+        old_part = getattr(previous, name)
+        if new_part.status != "ok" and old_part.status == "ok":
+            setattr(merged, name, old_part.model_copy(deep=True))
+    return merged
+
+
+def load_supplemental(raw: dict[str, Any] | None) -> SupplementalData | None:
+    if not raw:
+        return None
+    try:
+        return SupplementalData.model_validate(raw)
+    except ValidationError:
+        # Corrupt / incompatible cache entry: treat as never fetched and re-hydrate.
+        return None
+
+
 def build_carrier_response(
     raw: dict[str, Any],
     *,
     cached: bool,
     stale: bool = False,
     fetched_at: float | None = None,
+    supplemental: SupplementalData | None = None,
+    as_of: date | None = None,
 ) -> CarrierResponse:
     profile = normalize_carrier(raw)
-    risk = evaluate_carrier_risk(raw)
+    supp = supplemental or SupplementalData()
+    crashes = supp.crashes
+    if crashes.status == "ok":
+        crashes = crashes.model_copy(
+            update={
+                "crashes_per_100_power_units": round(
+                    crashes.total_crashes * 100.0 / max(1, profile.power_units), 2
+                )
+            }
+        )
+    risk = evaluate_carrier_risk(
+        raw,
+        insurance=supp.insurance,
+        revocations=supp.revocations,
+        crashes=crashes,
+        as_of=as_of,
+    )
     fetched_iso = (
         datetime.fromtimestamp(fetched_at, tz=timezone.utc).isoformat()
         if fetched_at is not None
+        else None
+    )
+    supp_iso = (
+        datetime.fromtimestamp(supp.fetched_at, tz=timezone.utc).isoformat()
+        if supp.fetched_at is not None
         else None
     )
     return CarrierResponse(
@@ -356,6 +708,15 @@ def build_carrier_response(
         cached=cached,
         stale=stale,
         fetched_at=fetched_iso,
+        insurance=supp.insurance,
+        revocations=supp.revocations,
+        crashes=crashes,
+        datasets=DatasetFetchStatus(
+            insurance=supp.insurance.status,
+            revocations=supp.revocations.status,
+            crashes=supp.crashes.status,
+        ),
+        supplemental_fetched_at=supp_iso,
     )
 
 
@@ -457,28 +818,192 @@ class FMCSAClient:
 
         raise FMCSAUpstreamError("Unable to reach FMCSA public data service.") from last_error
 
-    def _store_record(self, raw: dict[str, Any]) -> tuple[CarrierResponse, float]:
-        profile = normalize_carrier(raw)
-        risk = evaluate_carrier_risk(raw)
-        fetched_at = self.db.upsert_carrier_cache(
-            dot_number=profile.dot_number,
-            raw_record=raw,
-            legal_name=profile.legal_name,
-            dba_name=profile.dba_name or "",
-            phy_state=profile.phy_state or "",
-            status_code=profile.status_code,
-            risk_score=risk.score,
-            risk_level=risk.level,
+    def _store_record(
+        self,
+        raw: dict[str, Any],
+        *,
+        supplemental: SupplementalData | None = None,
+    ) -> tuple[CarrierResponse, float]:
+        """Cache a census row. Without ``supplemental`` any cached enrichment is kept."""
+        now = time.time()
+        resp = build_carrier_response(
+            raw, cached=False, stale=False, fetched_at=now, supplemental=supplemental
         )
-        fetched_iso = datetime.fromtimestamp(fetched_at, tz=timezone.utc).isoformat()
-        resp = CarrierResponse(
-            carrier=profile,
-            risk=risk,
-            cached=False,
-            stale=False,
-            fetched_at=fetched_iso,
+        fetched_at = self.db.upsert_carrier_cache(
+            dot_number=resp.carrier.dot_number,
+            raw_record=raw,
+            legal_name=resp.carrier.legal_name,
+            dba_name=resp.carrier.dba_name or "",
+            phy_state=resp.carrier.phy_state or "",
+            status_code=resp.carrier.status_code,
+            risk_score=resp.risk.score,
+            risk_level=resp.risk.level,
+            fetched_at=now,
+            supplemental=supplemental.model_dump(mode="json") if supplemental else None,
+            supplemental_fetched_at=supplemental.fetched_at if supplemental else None,
         )
         return resp, fetched_at
+
+    # ------------------------------------------------------------------
+    # Supplemental datasets (best effort, parallel, never fatal)
+    # ------------------------------------------------------------------
+
+    async def _get_supplemental_rows(self, url: str, params: dict[str, str]) -> list[dict[str, Any]]:
+        """Single bounded attempt; any non-200 (429/5xx/4xx) or bad payload => unavailable."""
+        timeout = max(0.5, self.settings.supplemental_timeout_seconds)
+        request_timeout = httpx.Timeout(timeout, connect=min(2.5, timeout))
+        try:
+            response = await self._client.get(url, params=params, timeout=request_timeout)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            # One immediate retry for connection setup blips only; the caller's
+            # asyncio.wait_for budget still bounds the total time spent.
+            response = await self._client.get(url, params=params, timeout=request_timeout)
+        if response.status_code != 200:
+            raise SupplementalUnavailableError(f"HTTP {response.status_code}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise SupplementalUnavailableError("invalid JSON") from exc
+        if not isinstance(payload, list):
+            raise SupplementalUnavailableError("unexpected payload shape")
+        return [row for row in payload if isinstance(row, dict)]
+
+    async def _fetch_insurance(self, dot_number: str) -> InsuranceSummary:
+        # Plain equality filter: Socrata binds the value, no SoQL string is built.
+        rows = await self._get_supplemental_rows(
+            self.settings.socrata_insurance_url,
+            {
+                "usdot_number": dot_number,
+                "$order": "trans_date DESC",
+                "$limit": str(INSURANCE_ROW_LIMIT),
+            },
+        )
+        return parse_insurance_rows(
+            rows, dot_number, truncated=len(rows) >= INSURANCE_ROW_LIMIT
+        )
+
+    async def _fetch_revocations(self, dot_number: str) -> RevocationSummary:
+        rows = await self._get_supplemental_rows(
+            self.settings.socrata_revocations_url,
+            {
+                "usdot_number": dot_number,
+                "$order": "order1_serve_date DESC",
+                "$limit": str(REVOCATION_ROW_LIMIT),
+            },
+        )
+        return parse_revocation_rows(
+            rows, dot_number, truncated=len(rows) >= REVOCATION_ROW_LIMIT
+        )
+
+    async def _fetch_crashes(self, dot_number: str, today: date) -> CrashSummary:
+        window_start = _minus_months(today, CRASH_WINDOW_MONTHS)
+        # report_date is YYYYMMDD text, so a lexical >= on a server-built digit string is exact.
+        window_clause = f"report_date >= '{window_start.strftime('%Y%m%d')}'"
+        groups, recent = await asyncio.gather(
+            self._get_supplemental_rows(
+                self.settings.socrata_crashes_url,
+                {
+                    "dot_number": dot_number,
+                    "$where": window_clause,
+                    "$select": f"{CRASH_GROUP_FIELDS},count(*) AS crash_count",
+                    "$group": CRASH_GROUP_FIELDS,
+                    "$limit": str(CRASH_GROUP_LIMIT),
+                },
+            ),
+            self._get_supplemental_rows(
+                self.settings.socrata_crashes_url,
+                {
+                    "dot_number": dot_number,
+                    "$where": window_clause,
+                    "$select": CRASH_SELECT,
+                    "$order": "report_date DESC, crash_id DESC",
+                    "$limit": str(CRASH_RECENT_LIMIT),
+                },
+            ),
+        )
+        return parse_crash_rows(
+            groups, recent, dot_number, window_start=window_start, window_end=today
+        )
+
+    async def fetch_supplemental(
+        self,
+        raw_dot: str,
+        *,
+        as_of: date | None = None,
+    ) -> SupplementalData:
+        """Fetch insurance, revocations and crashes concurrently. Never raises for upstream errors."""
+        dot_number = validate_dot_number(raw_dot)
+        if not self.settings.supplemental_enabled:
+            return SupplementalData()
+        today = as_of or date.today()
+        budget = max(0.5, self.settings.supplemental_timeout_seconds) + 1.0
+        names = ("insurance", "revocations", "crashes")
+        results = await asyncio.gather(
+            asyncio.wait_for(self._fetch_insurance(dot_number), budget),
+            asyncio.wait_for(self._fetch_revocations(dot_number), budget),
+            asyncio.wait_for(self._fetch_crashes(dot_number, today), budget),
+            return_exceptions=True,
+        )
+        parts: dict[str, Any] = {}
+        defaults = {
+            "insurance": InsuranceSummary,
+            "revocations": RevocationSummary,
+            "crashes": CrashSummary,
+        }
+        for name, result in zip(names, results):
+            if isinstance(result, BaseException):
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+                # Log the exception type only: messages could echo upstream bodies.
+                logger.warning(
+                    "Supplemental FMCSA dataset '%s' unavailable for USDOT %s: %s",
+                    name,
+                    dot_number,
+                    type(result).__name__,
+                )
+                parts[name] = defaults[name](status="unavailable")
+            else:
+                parts[name] = result
+        return SupplementalData(**parts, fetched_at=time.time())
+
+    def _supplemental_needs_refresh(self, supp: SupplementalData | None) -> bool:
+        if not self.settings.supplemental_enabled:
+            return False
+        if supp is None or supp.fetched_at is None:
+            return True
+        age = time.time() - supp.fetched_at
+        if age > self._ttl_seconds:
+            return True
+        statuses = (supp.insurance.status, supp.revocations.status, supp.crashes.status)
+        if "not_queried" in statuses:
+            return True
+        return "unavailable" in statuses and age > max(
+            0.0, self.settings.supplemental_retry_seconds
+        )
+
+    async def _hydrate_cached(self, entry: CachedCarrier) -> SupplementalData | None:
+        """Return cached enrichment, (re)fetching it for legacy or partially failed rows."""
+        supp = load_supplemental(entry.supplemental)
+        if not self._supplemental_needs_refresh(supp):
+            return supp
+        fresh = merge_supplemental(supp, await self.fetch_supplemental(entry.dot_number))
+        resp = build_carrier_response(
+            entry.raw_record, cached=True, fetched_at=entry.fetched_at, supplemental=fresh
+        )
+        self.db.update_supplemental(
+            entry.dot_number,
+            supplemental=fresh.model_dump(mode="json"),
+            supplemental_fetched_at=fresh.fetched_at or time.time(),
+            risk_score=resp.risk.score,
+            risk_level=resp.risk.level,
+        )
+        return fresh
+
+    @staticmethod
+    async def _discard(task: asyncio.Task[Any]) -> None:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
 
     async def get_carrier(self, raw_dot: str) -> CarrierResponse:
         """Fetch a single carrier by USDOT number using 12h SQLite cache."""
@@ -486,13 +1011,19 @@ class FMCSAClient:
 
         cached = self.db.get_cached_carrier(dot_number, ttl_seconds=self._ttl_seconds)
         if cached is not None:
+            supp = await self._hydrate_cached(cached)
             return build_carrier_response(
                 cached.raw_record,
                 cached=True,
                 stale=False,
                 fetched_at=cached.fetched_at,
+                supplemental=supp,
             )
 
+        # Census + the three supplemental datasets run concurrently.
+        supp_task: asyncio.Task[SupplementalData] = asyncio.create_task(
+            self.fetch_supplemental(dot_number)
+        )
         try:
             rows = await self._request_socrata({"dot_number": dot_number, "$limit": "1"})
         except FMCSAUpstreamError:
@@ -503,18 +1034,26 @@ class FMCSAClient:
             )
             if stale is not None:
                 logger.info("Serving stale cached record for USDOT %s during upstream error", dot_number)
+                supp = merge_supplemental(load_supplemental(stale.supplemental), await supp_task)
                 return build_carrier_response(
                     stale.raw_record,
                     cached=True,
                     stale=True,
                     fetched_at=stale.fetched_at,
+                    supplemental=supp,
                 )
+            await self._discard(supp_task)
+            raise
+        except BaseException:
+            await self._discard(supp_task)
             raise
 
         if not rows:
+            await self._discard(supp_task)
             raise FMCSANotFoundError(f"USDOT {dot_number} was not found in FMCSA public records.")
 
-        resp, _ = self._store_record(rows[0])
+        supplemental = await supp_task
+        resp, _ = self._store_record(rows[0], supplemental=supplemental)
         return resp
 
     async def get_carriers_batch(
@@ -578,6 +1117,7 @@ class FMCSAClient:
                         cached=True,
                         stale=False,
                         fetched_at=entry.fetched_at,
+                        supplemental=self._cached_supplemental_if_fresh(entry),
                     )
                 )
             elif dot in fetched_map:
@@ -586,6 +1126,15 @@ class FMCSAClient:
                 not_found.append(dot)
 
         return results, not_found
+
+    def _cached_supplemental_if_fresh(self, entry: CachedCarrier) -> SupplementalData | None:
+        """Batch screening reuses enrichment from earlier single lookups but never fetches it."""
+        supp = load_supplemental(entry.supplemental)
+        if supp is None or supp.fetched_at is None:
+            return None
+        if time.time() - supp.fetched_at > self._ttl_seconds:
+            return None
+        return supp
 
     async def search_carriers(
         self,

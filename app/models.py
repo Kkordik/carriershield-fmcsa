@@ -70,6 +70,113 @@ class CarrierProfile(BaseModel):
     cargo_carried: list[str] = Field(default_factory=list)
 
 
+# -----------------------------------------------------------------------------
+# Supplemental FMCSA datasets (Insurance c5y8-a4uz, Revocations wb4f-neki,
+# Crashes aayw-vxb3). Every summary carries its own fetch status so a single
+# failing dataset never hides the others or fails the carrier lookup.
+# -----------------------------------------------------------------------------
+
+DatasetStatus = Literal["ok", "unavailable", "not_queried"]
+
+
+class InsuranceFiling(BaseModel):
+    docket_number: str | None = None
+    form_code: str | None = None
+    form_label: str = "Insurance filing"
+    type_code: str | None = None
+    class_code: str | None = None
+    category: Literal["bipd", "bipd_cancellation", "cargo", "bond", "trust_fund", "other"] = "other"
+    max_coverage_usd: int | None = None
+    underlying_limit_usd: int | None = None
+    policy_number: str | None = None
+    effective_date: str | None = None
+    transaction_date: str | None = None
+    insurer_name: str | None = None
+
+
+class InsuranceSummary(BaseModel):
+    status: DatasetStatus = "not_queried"
+    dataset: str = "c5y8-a4uz"
+    total_filings: int = 0
+    bipd_filings: int = 0
+    max_bipd_coverage_usd: int | None = None
+    cargo_filings: int = 0
+    bond_filings: int = 0
+    cancellation_notices: int = 0
+    latest_transaction_date: str | None = None
+    truncated: bool = False
+    filings: list[InsuranceFiling] = Field(default_factory=list)
+
+
+class RevocationOrder(BaseModel):
+    docket_number: str | None = None
+    authority_type: str | None = None
+    order_type: str = "Unspecified order"
+    kind: Literal["involuntary", "voluntary", "revocation", "other"] = "other"
+    serve_date: str | None = None
+    effective_date: str | None = None
+    duplicate_rows: int = 1
+
+
+class RevocationSummary(BaseModel):
+    status: DatasetStatus = "not_queried"
+    dataset: str = "wb4f-neki"
+    total_orders: int = 0
+    involuntary_orders: int = 0
+    voluntary_orders: int = 0
+    latest_serve_date: str | None = None
+    truncated: bool = False
+    orders: list[RevocationOrder] = Field(default_factory=list)
+
+
+class CrashRecord(BaseModel):
+    crash_id: str
+    report_date: str | None = None
+    report_state: str | None = None
+    city: str | None = None
+    location: str | None = None
+    report_number: str | None = None
+    fatalities: int = 0
+    injuries: int = 0
+    tow_away: bool = False
+    federal_recordable: bool = False
+    hazmat_released: bool = False
+    vehicles_in_accident: int | None = None
+
+
+class CrashSummary(BaseModel):
+    status: DatasetStatus = "not_queried"
+    dataset: str = "aayw-vxb3"
+    window_months: int = 24
+    window_start: str | None = None
+    window_end: str | None = None
+    total_crashes: int = 0
+    fatal_crashes: int = 0
+    injury_crashes: int = 0
+    nonfatal_injury_crashes: int = 0
+    tow_away_crashes: int = 0
+    fatalities: int = 0
+    injuries: int = 0
+    crashes_per_100_power_units: float | None = None
+    recent: list[CrashRecord] = Field(default_factory=list)
+
+
+class SupplementalData(BaseModel):
+    """Cached bundle of the three supplemental datasets for one USDOT number."""
+
+    insurance: InsuranceSummary = Field(default_factory=InsuranceSummary)
+    revocations: RevocationSummary = Field(default_factory=RevocationSummary)
+    crashes: CrashSummary = Field(default_factory=CrashSummary)
+    fetched_at: float | None = None
+
+
+class DatasetFetchStatus(BaseModel):
+    census: DatasetStatus = "ok"
+    insurance: DatasetStatus = "not_queried"
+    revocations: DatasetStatus = "not_queried"
+    crashes: DatasetStatus = "not_queried"
+
+
 class CarrierResponse(BaseModel):
     carrier: CarrierProfile
     risk: RiskAssessment
@@ -77,6 +184,12 @@ class CarrierResponse(BaseModel):
     stale: bool = False
     fetched_at: str | None = None
     source: str = "US DOT / FMCSA (data.transportation.gov)"
+    # Supplemental enrichment (additive, defaults keep older clients compatible).
+    insurance: InsuranceSummary = Field(default_factory=InsuranceSummary)
+    revocations: RevocationSummary = Field(default_factory=RevocationSummary)
+    crashes: CrashSummary = Field(default_factory=CrashSummary)
+    datasets: DatasetFetchStatus = Field(default_factory=DatasetFetchStatus)
+    supplemental_fetched_at: str | None = None
 
 
 class SearchResultItem(BaseModel):
@@ -161,6 +274,7 @@ class HealthDatabaseInfo(BaseModel):
 class HealthFMCSAInfo(BaseModel):
     dataset: str
     socrata_token_configured: bool
+    supplemental_datasets: list[str] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):

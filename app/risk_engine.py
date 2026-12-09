@@ -10,11 +10,19 @@ import re
 from datetime import date
 from typing import Any
 
-from app.models import RiskAssessment, RiskFactor
+from app.models import (
+    CrashSummary,
+    InsuranceSummary,
+    RevocationSummary,
+    RiskAssessment,
+    RiskFactor,
+)
 
 RISK_DISCLAIMER = (
     "CarrierShield risk scores are computed deterministically from public U.S. DOT / FMCSA "
-    "registration records (dataset az4n-8mr2) as an automated verification aid only. They do not "
+    "registration records (dataset az4n-8mr2), supplemented where available by FMCSA insurance "
+    "filings (c5y8-a4uz), authority suspension orders (wb4f-neki) and crash reports (aayw-vxb3), "
+    "as an automated verification aid only. They do not "
     "constitute legal advice, a credit rating, insurance verification, or a definitive finding of "
     "fraud or double-brokering. Always verify active operating authority, BOC-3, and Certificate of "
     "Insurance (COI) directly before tendering freight."
@@ -109,16 +117,354 @@ def _level_summary(level: str) -> str:
     return summaries[level]
 
 
+# --- Supplemental dataset thresholds (see docs/SOCRATA_SCHEMAS.md) -------------
+# 49 CFR 387.9: $750,000 BIPD for for-hire general freight in vehicles >= 10,001 lbs GVWR;
+# $300,000 is the lowest federal for-hire property minimum (vehicles < 10,001 lbs).
+BIPD_GENERAL_FREIGHT_MIN_USD = 750_000
+BIPD_LIGHT_VEHICLE_MIN_USD = 300_000
+RECENT_ORDER_DAYS = 365
+HISTORICAL_ORDER_DAYS = 730
+# Crash-rate heuristics per 100 power units over 24 months. Nationally roughly 6-7
+# DOT-recordable crashes and ~0.2 fatal crashes per 100 power units occur in 24 months,
+# so these thresholds sit at roughly 2.5x / 4x and 5x that exposure.
+CRASH_MIN_SAMPLE = 3
+CRASH_RATE_ELEVATED = 25.0
+CRASH_RATE_ABOVE_AVG = 15.0
+FATAL_RATE_FLAG = 1.0
+# Like an inactive status or Unsatisfactory rating, these mean the carrier is not
+# currently cleared to haul for-hire freight, so fleet/tenure credits must not offset them.
+CREDIT_VOIDING_CODES: frozenset[str] = frozenset(
+    {"BIPD_INSURANCE_CANCELLED", "BIPD_BELOW_FEDERAL_MINIMUM", "INVOLUNTARY_SUSPENSION_ACTIVE"}
+)
+
+
+def _is_for_hire(record: dict[str, Any]) -> bool:
+    classdef = str(record.get("classdef") or "").upper()
+    return "AUTHORIZED FOR HIRE" in classdef
+
+
+def _has_active_mc_docket(record: dict[str, Any]) -> bool:
+    for n in (1, 2, 3):
+        prefix = str(record.get(f"docket{n}prefix") or "").strip().upper()
+        status = str(record.get(f"docket{n}_status_code") or "").strip().upper()
+        if prefix in {"MC", "MX"} and status == "A":
+            return True
+    return False
+
+
+def _coerce(value: Any, model: type) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, model):
+        return value
+    if isinstance(value, dict):
+        try:
+            return model.model_validate(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _usd(amount: int) -> str:
+    return f"${amount:,}"
+
+
+def _insurance_factors(
+    record: dict[str, Any], insurance: InsuranceSummary, today: date
+) -> list[RiskFactor]:
+    """Insurance rules. Callers guarantee insurance.status == 'ok'."""
+    if not _is_for_hire(record):
+        # Private / exempt carriers are not required to file BIPD with FMCSA.
+        return []
+    factors: list[RiskFactor] = []
+    coverage = [f for f in insurance.filings if f.category == "bipd"]
+    cancellations = [f for f in insurance.filings if f.category == "bipd_cancellation"]
+
+    if cancellations:
+        latest_cancel = max(
+            cancellations,
+            key=lambda f: (f.transaction_date or "", f.effective_date or ""),
+        )
+        cancel_trans = latest_cancel.transaction_date or ""
+        cancel_eff = latest_cancel.effective_date or ""
+        replaced = any(
+            (f.transaction_date or "") >= cancel_trans
+            or (cancel_eff and (f.effective_date or "") >= cancel_eff)
+            for f in coverage
+        )
+        if not replaced:
+            eff_dt = parse_fmcsa_date(cancel_eff)
+            insurer = latest_cancel.insurer_name or "the insurer"
+            if eff_dt is None or eff_dt <= today:
+                factors.append(
+                    RiskFactor(
+                        code="BIPD_INSURANCE_CANCELLED",
+                        severity="high",
+                        points=25,
+                        label="BIPD Liability Insurance Cancelled",
+                        detail=(
+                            f"{insurer} filed a BMC-35 cancellation notice"
+                            f"{' effective ' + eff_dt.isoformat() if eff_dt else ''}"
+                            " and no replacement BMC-91/91X filing appears after it in FMCSA "
+                            "dataset c5y8-a4uz. Confirm a current COI before tendering."
+                        ),
+                    )
+                )
+            else:
+                factors.append(
+                    RiskFactor(
+                        code="BIPD_CANCELLATION_PENDING",
+                        severity="moderate",
+                        points=10,
+                        label="BIPD Insurance Cancellation Pending",
+                        detail=(
+                            f"{insurer} filed a BMC-35 cancellation notice effective "
+                            f"{eff_dt.isoformat()} with no replacement filing on record yet."
+                        ),
+                    )
+                )
+
+    amounts = [f.max_coverage_usd for f in coverage if f.max_coverage_usd is not None]
+    if amounts:
+        best = max(amounts)
+        if best < BIPD_LIGHT_VEHICLE_MIN_USD:
+            factors.append(
+                RiskFactor(
+                    code="BIPD_BELOW_FEDERAL_MINIMUM",
+                    severity="high",
+                    points=20,
+                    label="BIPD Coverage Below Any Federal Minimum",
+                    detail=(
+                        f"Highest BIPD limit on file is {_usd(best)}, below the "
+                        f"{_usd(BIPD_LIGHT_VEHICLE_MIN_USD)} floor for for-hire property carriers "
+                        "(49 CFR 387.9)."
+                    ),
+                )
+            )
+        elif best < BIPD_GENERAL_FREIGHT_MIN_USD:
+            factors.append(
+                RiskFactor(
+                    code="BIPD_BELOW_750K",
+                    severity="moderate",
+                    points=6,
+                    label="BIPD Coverage Below $750K General-Freight Minimum",
+                    detail=(
+                        f"Highest BIPD limit on file is {_usd(best)}. That only satisfies the "
+                        "light-vehicle (< 10,001 lbs GVWR) minimum; general freight in heavier "
+                        f"trucks requires {_usd(BIPD_GENERAL_FREIGHT_MIN_USD)}."
+                    ),
+                )
+            )
+    elif not cancellations and _has_active_mc_docket(record):
+        factors.append(
+            RiskFactor(
+                code="NO_BIPD_FILING_IN_DATASET",
+                severity="info",
+                points=0,
+                label="No BIPD Filing in Insurance Dataset",
+                detail=(
+                    "No BMC-91/91X filing for this USDOT appears in FMCSA dataset c5y8-a4uz. "
+                    "That dataset covers only part of active carriers (and none of FMCSA "
+                    "self-insurers), so this is not scored. Verify insurance in FMCSA L&I."
+                ),
+            )
+        )
+    return factors
+
+
+def _bipd_refiled_after(insurance: InsuranceSummary | None, serve_date: str) -> bool:
+    if insurance is None or insurance.status != "ok" or not serve_date:
+        return False
+    return any(
+        f.category == "bipd" and (f.transaction_date or "") >= serve_date
+        for f in insurance.filings
+    )
+
+
+def _revocation_factors(
+    revocations: RevocationSummary,
+    insurance: InsuranceSummary | None,
+    today: date,
+) -> list[RiskFactor]:
+    """Authority suspension rules. Callers guarantee revocations.status == 'ok'."""
+    factors: list[RiskFactor] = []
+    adverse = [
+        o for o in revocations.orders
+        if o.kind in {"involuntary", "revocation"} and parse_fmcsa_date(o.serve_date)
+    ]
+    adverse.sort(key=lambda o: o.serve_date or "", reverse=True)
+    if adverse:
+        order = adverse[0]
+        served = parse_fmcsa_date(order.serve_date)
+        assert served is not None
+        effective = parse_fmcsa_date(order.effective_date)
+        age_days = (today - served).days
+        what = (
+            f"'{order.order_type}' served {served.isoformat()}"
+            + (f", effective {effective.isoformat()}" if effective else "")
+            + (f" ({order.docket_number})" if order.docket_number else "")
+        )
+        if age_days <= HISTORICAL_ORDER_DAYS:
+            if _bipd_refiled_after(insurance, served.isoformat()):
+                factors.append(
+                    RiskFactor(
+                        code="INVOLUNTARY_SUSPENSION_REFILED",
+                        severity="moderate",
+                        points=8,
+                        label="Involuntary Suspension Notice, Insurance Refiled",
+                        detail=(
+                            f"FMCSA order {what}. A BIPD filing was transmitted on or after the "
+                            "notice, so authority may have been reinstated; confirm in FMCSA L&I."
+                        ),
+                    )
+                )
+            elif age_days > RECENT_ORDER_DAYS:
+                factors.append(
+                    RiskFactor(
+                        code="INVOLUNTARY_SUSPENSION_HISTORICAL",
+                        severity="moderate",
+                        points=6,
+                        label="Involuntary Authority Suspension (12-24 Months Ago)",
+                        detail=f"FMCSA order {what}.",
+                    )
+                )
+            elif effective is not None and effective > today:
+                factors.append(
+                    RiskFactor(
+                        code="INVOLUNTARY_SUSPENSION_PENDING",
+                        severity="high",
+                        points=15,
+                        label="Pending Involuntary Authority Suspension",
+                        detail=(
+                            f"FMCSA order {what}. Authority will be suspended unless the "
+                            "carrier cures the deficiency (usually insurance) before that date."
+                        ),
+                    )
+                )
+            else:
+                factors.append(
+                    RiskFactor(
+                        code="INVOLUNTARY_SUSPENSION_ACTIVE",
+                        severity="high",
+                        points=25,
+                        label="Recent Involuntary Authority Suspension",
+                        detail=(
+                            f"FMCSA order {what}. No later BIPD filing is on record, so the "
+                            "for-hire operating authority is likely suspended."
+                        ),
+                    )
+                )
+
+    voluntary = [
+        o for o in revocations.orders if o.kind == "voluntary" and parse_fmcsa_date(o.serve_date)
+    ]
+    voluntary.sort(key=lambda o: o.serve_date or "", reverse=True)
+    if voluntary:
+        order = voluntary[0]
+        served = parse_fmcsa_date(order.serve_date)
+        assert served is not None
+        if (today - served).days <= RECENT_ORDER_DAYS:
+            factors.append(
+                RiskFactor(
+                    code="VOLUNTARY_SUSPENSION_RECENT",
+                    severity="low",
+                    points=5,
+                    label="Voluntary Authority Suspension (Last 12 Months)",
+                    detail=(
+                        f"FMCSA order '{order.order_type}' served {served.isoformat()}. "
+                        "A carrier that suspended its own authority should not be hauling "
+                        "interstate for-hire freight until reinstated."
+                    ),
+                )
+            )
+    return factors
+
+
+def _crash_factors(record: dict[str, Any], crashes: CrashSummary) -> list[RiskFactor]:
+    """24-month crash rules. Callers guarantee crashes.status == 'ok'."""
+    factors: list[RiskFactor] = []
+    power_units = _safe_int(record.get("power_units"), 0)
+    basis = max(1, power_units)
+    window = f"{crashes.window_months} months"
+
+    if crashes.fatal_crashes > 0:
+        fatal_rate = crashes.fatal_crashes * 100.0 / basis
+        if fatal_rate >= FATAL_RATE_FLAG:
+            factors.append(
+                RiskFactor(
+                    code="FATAL_CRASH_24M",
+                    severity="high",
+                    points=15,
+                    label="Fatal DOT-Recordable Crash (Last 24 Months)",
+                    detail=(
+                        f"{crashes.fatal_crashes} fatal crash(es) with {crashes.fatalities} "
+                        f"fatalities in the last {window} across {power_units:,} power units "
+                        f"({fatal_rate:.1f} per 100 units). Crash reports do not assign fault."
+                    ),
+                )
+            )
+        else:
+            factors.append(
+                RiskFactor(
+                    code="FATAL_CRASH_24M_FLEET_ADJUSTED",
+                    severity="info",
+                    points=0,
+                    label="Fatal Crashes Within Fleet-Size Norms",
+                    detail=(
+                        f"{crashes.fatal_crashes} fatal crash(es) in the last {window} across "
+                        f"{power_units:,} power units ({fatal_rate:.2f} per 100 units), below the "
+                        f"{FATAL_RATE_FLAG:.1f} per 100 threshold. Not scored."
+                    ),
+                )
+            )
+
+    if crashes.total_crashes >= CRASH_MIN_SAMPLE:
+        rate = crashes.total_crashes * 100.0 / basis
+        if rate >= CRASH_RATE_ELEVATED:
+            code, severity, points, label = (
+                "ELEVATED_CRASH_RATE_24M", "high", 12, "Elevated 24-Month Crash Rate"
+            )
+        elif rate >= CRASH_RATE_ABOVE_AVG:
+            code, severity, points, label = (
+                "ABOVE_AVERAGE_CRASH_RATE_24M", "moderate", 6, "Above-Average 24-Month Crash Rate"
+            )
+        else:
+            code = ""
+        if code:
+            factors.append(
+                RiskFactor(
+                    code=code,
+                    severity=severity,
+                    points=points,
+                    label=label,
+                    detail=(
+                        f"{crashes.total_crashes} DOT-reportable crashes in the last {window} "
+                        f"across {power_units:,} power units = {rate:.1f} per 100 units "
+                        f"(threshold {CRASH_RATE_ABOVE_AVG:.0f} / {CRASH_RATE_ELEVATED:.0f})."
+                    ),
+                )
+            )
+    return factors
+
+
 def evaluate_carrier_risk(
     record: dict[str, Any],
     *,
+    insurance: InsuranceSummary | dict[str, Any] | None = None,
+    revocations: RevocationSummary | dict[str, Any] | None = None,
+    crashes: CrashSummary | dict[str, Any] | None = None,
     as_of: date | None = None,
 ) -> RiskAssessment:
     """Compute deterministic Double-Brokering & Compliance Risk Score (0-100).
 
     Accepts either a raw FMCSA Socrata dictionary or a normalized carrier dict.
+    Supplemental datasets are optional: each one only contributes rules when it was
+    fetched successfully (status == "ok"), so an unavailable endpoint never penalizes.
     """
     today = as_of or date.today()
+    insurance_s = _coerce(insurance, InsuranceSummary)
+    revocations_s = _coerce(revocations, RevocationSummary)
+    crashes_s = _coerce(crashes, CrashSummary)
     factors: list[RiskFactor] = []
     raw_points = 0
 
@@ -380,6 +726,18 @@ def evaluate_carrier_risk(
                 ),
             )
         )
+
+    supplemental: list[RiskFactor] = []
+    if insurance_s is not None and insurance_s.status == "ok":
+        supplemental.extend(_insurance_factors(record, insurance_s, today))
+    if revocations_s is not None and revocations_s.status == "ok":
+        supplemental.extend(_revocation_factors(revocations_s, insurance_s, today))
+    if crashes_s is not None and crashes_s.status == "ok":
+        supplemental.extend(_crash_factors(record, crashes_s))
+    factors.extend(supplemental)
+    if any(f.code in CREDIT_VOIDING_CODES for f in supplemental):
+        factors = [f for f in factors if f.points >= 0]
+    raw_points = sum(f.points for f in factors)
 
     score = max(0, min(100, raw_points))
     level = _score_to_level(score)

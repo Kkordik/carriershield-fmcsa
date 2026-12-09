@@ -135,6 +135,213 @@
       {% endif %}
     </div>
 
+    {% set codes = risk.factors | map(attribute="code") | list %}
+    <section class="records reveal" id="fmcsa-records" aria-labelledby="records-title">
+      <div class="records-head">
+        <div>
+          <h2 id="records-title">Insurance, authority &amp; crashes</h2>
+          <p class="section-sub">Three live FMCSA datasets, scored only when they answer.</p>
+        </div>
+        <ul class="records-legend" aria-label="Datasets">
+          <li><span class="status-dot status-{{ insurance.status }}" aria-hidden="true"></span><span class="mono">c5y8-a4uz</span></li>
+          <li><span class="status-dot status-{{ revocations.status }}" aria-hidden="true"></span><span class="mono">wb4f-neki</span></li>
+          <li><span class="status-dot status-{{ crashes.status }}" aria-hidden="true"></span><span class="mono">aayw-vxb3</span></li>
+        </ul>
+      </div>
+
+      <div class="records-grid">
+        {# ---------------- Insurance ---------------- #}
+        {% if insurance.status != "ok" %}{% set ins_badge = ("Unavailable", "moderate") if insurance.status == "unavailable" else ("Not checked", "info") %}
+        {% elif "BIPD_INSURANCE_CANCELLED" in codes %}{% set ins_badge = ("Cancelled", "critical") %}
+        {% elif "BIPD_BELOW_FEDERAL_MINIMUM" in codes %}{% set ins_badge = ("Below minimum", "high") %}
+        {% elif "BIPD_CANCELLATION_PENDING" in codes %}{% set ins_badge = ("Cancel pending", "moderate") %}
+        {% elif "BIPD_BELOW_750K" in codes %}{% set ins_badge = ("Below $750K", "moderate") %}
+        {% elif insurance.bipd_filings > 0 %}{% set ins_badge = ("BIPD on file", "low") %}
+        {% else %}{% set ins_badge = ("No BIPD listed", "info") %}{% endif %}
+        <article class="rec-card rec-tone-{{ ins_badge[1] }}" data-dataset="insurance" data-status="{{ insurance.status }}">
+          <header class="rec-head">
+            <span class="rec-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" focusable="false"><path d="M12 3.5 19 6v5.6c0 4.4-2.9 7.7-7 9-4.1-1.3-7-4.6-7-9V6l7-2.5z"/><path d="M9 12h6M12 9v6"/></svg></span>
+            <div class="rec-title"><h3>Insurance filings</h3><span class="rec-src mono">c5y8-a4uz</span></div>
+            <span class="badge badge-{{ ins_badge[1] }}">{{ ins_badge[0] }}</span>
+          </header>
+          {% if insurance.status == "unavailable" %}
+          <div class="rec-empty rec-empty-warn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4 21 19.5H3z"/><path d="M12 10v4.2M12 17.2v.1"/></svg><div><strong>Temporarily unavailable from FMCSA</strong><span>Not scored. Retried automatically.</span></div></div>
+          {% elif insurance.status == "not_queried" %}
+          <div class="rec-empty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5M12 15.6v.1"/></svg><div><strong>Not checked for this record</strong><span>Insurance data loads on the next live lookup.</span></div></div>
+          {% else %}
+          {% set best = insurance.max_bipd_coverage_usd %}
+          <dl class="rec-stats">
+            <div><dt>Max BIPD</dt><dd class="mono">{% if best is not none %}${{ "{:,}".format(best) }}{% else %}—{% endif %}</dd></div>
+            <div><dt>BIPD filings</dt><dd class="mono">{{ insurance.bipd_filings }}</dd></div>
+            <div><dt>Cancelled</dt><dd class="mono{% if insurance.cancellation_notices %} is-alert{% endif %}">{{ insurance.cancellation_notices }}</dd></div>
+          </dl>
+          {% if best is not none %}
+          {% set capped = best if best < 1500000 else 1500000 %}
+          <div class="rec-meter" aria-label="Top BIPD limit compared with the $750,000 general-freight minimum">
+            <span class="rec-bar-wrap"><svg class="rec-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <rect class="rec-bar-track" x="0" y="0" width="100" height="8"/>
+              <rect class="rec-bar-fill {{ 'is-ok' if best >= 750000 else 'is-low' }}" x="0" y="0" width="{{ [(capped / 15000) | round(1), 2] | max }}" height="8"/>
+              <rect class="rec-bar-tick" x="49.6" y="0" width="0.8" height="8"/>
+            </svg></span>
+            <div class="rec-meter-scale"><span class="mono">$0</span><span class="mono">$750K min</span><span class="mono">$1.5M+</span></div>
+          </div>
+          {% else %}
+          {% if insurance.cancellation_notices %}
+          <p class="rec-note">A BMC-35 notice cancels the BIPD policy and no replacement filing is on record. Request a current COI.</p>
+          {% else %}
+          <p class="rec-note">No BMC-91/91X liability filing in this dataset. It lists only part of active carriers, so this is shown but not scored.</p>
+          {% endif %}
+          {% endif %}
+          {% if insurance.filings %}
+          <details class="rec-drawer">
+            <summary><span>View {{ insurance.total_filings }} filing{{ "" if insurance.total_filings == 1 else "s" }}</span><svg class="icon drawer-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="table-wrap">
+              <table class="rec-table">
+                <caption class="visually-hidden">FMCSA insurance filings for USDOT {{ carrier.dot_number }}</caption>
+                <thead><tr><th scope="col">Filing</th><th scope="col" class="num">Limit</th></tr></thead>
+                <tbody>
+                  {% for f in insurance.filings %}
+                  <tr>
+                    <td>
+                      <span class="rec-row-top"><span class="code-chip mono{% if f.category == 'bipd_cancellation' %} is-alert{% endif %}">{{ f.form_code or "—" }}</span>{{ f.form_label }}</span>
+                      <span class="rec-row-sub">{{ f.insurer_name or "Insurer not listed" }}{% if f.effective_date %} · eff. <span class="mono">{{ f.effective_date }}</span>{% endif %}</span>
+                    </td>
+                    <td class="num mono">{% if f.max_coverage_usd is not none %}${{ "{:,}".format(f.max_coverage_usd) }}{% else %}—{% endif %}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          {% endif %}
+          {% endif %}
+        </article>
+
+        {# ---------------- Revocations ---------------- #}
+        {% if revocations.status != "ok" %}{% set rev_badge = ("Unavailable", "moderate") if revocations.status == "unavailable" else ("Not checked", "info") %}
+        {% elif "INVOLUNTARY_SUSPENSION_ACTIVE" in codes %}{% set rev_badge = ("Suspended", "critical") %}
+        {% elif "INVOLUNTARY_SUSPENSION_PENDING" in codes %}{% set rev_badge = ("Suspension pending", "high") %}
+        {% elif "INVOLUNTARY_SUSPENSION_REFILED" in codes %}{% set rev_badge = ("Refiled after notice", "moderate") %}
+        {% elif "INVOLUNTARY_SUSPENSION_HISTORICAL" in codes %}{% set rev_badge = ("Past suspension", "moderate") %}
+        {% elif "VOLUNTARY_SUSPENSION_RECENT" in codes %}{% set rev_badge = ("Voluntary suspension", "moderate") %}
+        {% elif revocations.total_orders == 0 %}{% set rev_badge = ("None on file", "low") %}
+        {% else %}{% set rev_badge = ("History on file", "info") %}{% endif %}
+        <article class="rec-card rec-tone-{{ rev_badge[1] }}" data-dataset="revocations" data-status="{{ revocations.status }}">
+          <header class="rec-head">
+            <span class="rec-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" focusable="false"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8.5 8h7M8.5 11.5h4"/><path d="m13.5 15 4 4M17.5 15l-4 4"/></svg></span>
+            <div class="rec-title"><h3>Authority revocations</h3><span class="rec-src mono">wb4f-neki</span></div>
+            <span class="badge badge-{{ rev_badge[1] }}">{{ rev_badge[0] }}</span>
+          </header>
+          {% if revocations.status == "unavailable" %}
+          <div class="rec-empty rec-empty-warn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4 21 19.5H3z"/><path d="M12 10v4.2M12 17.2v.1"/></svg><div><strong>Temporarily unavailable from FMCSA</strong><span>Not scored. Retried automatically.</span></div></div>
+          {% elif revocations.status == "not_queried" %}
+          <div class="rec-empty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5M12 15.6v.1"/></svg><div><strong>Not checked for this record</strong><span>Order history loads on the next live lookup.</span></div></div>
+          {% else %}
+          <dl class="rec-stats">
+            <div><dt>Orders</dt><dd class="mono">{{ revocations.total_orders }}</dd></div>
+            <div><dt>Involuntary</dt><dd class="mono{% if revocations.involuntary_orders %} is-alert{% endif %}">{{ revocations.involuntary_orders }}</dd></div>
+            <div><dt>Last served</dt><dd class="mono rec-dd-date">{{ revocations.latest_serve_date or "—" }}</dd></div>
+          </dl>
+          {% if revocations.orders %}
+          <ol class="rec-timeline">
+            {% for o in revocations.orders[:3] %}
+            <li class="rec-tl-{{ o.kind }}">
+              <span class="rec-tl-date mono">{{ o.serve_date or "—" }}</span>
+              <span class="rec-tl-body"><strong>{{ o.order_type }}</strong>{% if o.effective_date or o.docket_number %}<span class="rec-row-sub">{% if o.effective_date %}Effective <span class="mono">{{ o.effective_date }}</span>{% endif %}{% if o.effective_date and o.docket_number %} · {% endif %}{% if o.docket_number %}<span class="mono">{{ o.docket_number }}</span>{% endif %}</span>{% endif %}</span>
+            </li>
+            {% endfor %}
+          </ol>
+          {% if revocations.orders | length > 3 %}
+          <details class="rec-drawer">
+            <summary><span>View all {{ revocations.total_orders }} orders</span><svg class="icon drawer-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="table-wrap">
+              <table class="rec-table">
+                <caption class="visually-hidden">FMCSA authority orders for USDOT {{ carrier.dot_number }}</caption>
+                <thead><tr><th scope="col">Order</th><th scope="col" class="num">Served</th></tr></thead>
+                <tbody>
+                  {% for o in revocations.orders %}
+                  <tr><td><span class="rec-row-top">{{ o.order_type }}</span>{% if o.authority_type %}<span class="rec-row-sub">{{ o.authority_type }}</span>{% endif %}</td><td class="num mono">{{ o.serve_date or "—" }}</td></tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          {% endif %}
+          {% else %}
+          <div class="rec-empty rec-empty-ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><div><strong>No active revocation orders on file</strong><span>Nothing in FMCSA&rsquo;s published suspension and revocation orders.</span></div></div>
+          {% endif %}
+          {% endif %}
+        </article>
+
+        {# ---------------- Crashes ---------------- #}
+        {% if crashes.status != "ok" %}{% set cr_badge = ("Unavailable", "moderate") if crashes.status == "unavailable" else ("Not checked", "info") %}
+        {% elif "FATAL_CRASH_24M" in codes %}{% set cr_badge = ("Fatal crash", "high") %}
+        {% elif "ELEVATED_CRASH_RATE_24M" in codes %}{% set cr_badge = ("Elevated rate", "high") %}
+        {% elif "ABOVE_AVERAGE_CRASH_RATE_24M" in codes %}{% set cr_badge = ("Above average", "moderate") %}
+        {% elif crashes.total_crashes == 0 %}{% set cr_badge = ("No crashes", "low") %}
+        {% else %}{% set cr_badge = ("Within norms", "low") %}{% endif %}
+        <article class="rec-card rec-tone-{{ cr_badge[1] }}" data-dataset="crashes" data-status="{{ crashes.status }}">
+          <header class="rec-head">
+            <span class="rec-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" focusable="false"><path d="M3.5 17V9.5l3-4h8l3 4H20.5V17"/><path d="M3.5 13h17"/><circle cx="7.5" cy="17.5" r="1.8"/><circle cx="16.5" cy="17.5" r="1.8"/></svg></span>
+            <div class="rec-title"><h3>DOT crash history</h3><span class="rec-src mono">aayw-vxb3 · 24 mo</span></div>
+            <span class="badge badge-{{ cr_badge[1] }}">{{ cr_badge[0] }}</span>
+          </header>
+          {% if crashes.status == "unavailable" %}
+          <div class="rec-empty rec-empty-warn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4 21 19.5H3z"/><path d="M12 10v4.2M12 17.2v.1"/></svg><div><strong>Temporarily unavailable from FMCSA</strong><span>Not scored. Retried automatically.</span></div></div>
+          {% elif crashes.status == "not_queried" %}
+          <div class="rec-empty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5M12 15.6v.1"/></svg><div><strong>Not checked for this record</strong><span>Crash history loads on the next live lookup.</span></div></div>
+          {% else %}
+          <dl class="rec-stats">
+            <div><dt>Crashes</dt><dd class="mono">{{ "{:,}".format(crashes.total_crashes) }}</dd></div>
+            <div><dt>Fatal</dt><dd class="mono{% if crashes.fatal_crashes %} is-alert{% endif %}">{{ "{:,}".format(crashes.fatal_crashes) }}</dd></div>
+            <div><dt>Injuries</dt><dd class="mono">{{ "{:,}".format(crashes.injuries) }}</dd></div>
+          </dl>
+          {% if crashes.total_crashes %}
+          {% set t = crashes.total_crashes %}
+          {% set w_fatal = (crashes.fatal_crashes * 100 / t) | round(1) %}
+          {% set w_inj = (crashes.nonfatal_injury_crashes * 100 / t) | round(1) %}
+          <div class="rec-meter" aria-label="Crash severity mix over 24 months">
+            {% set w_f = [w_fatal, 1.5] | max if crashes.fatal_crashes else 0 %}
+            {% set w_i = [w_inj, 1.5] | max if crashes.nonfatal_injury_crashes else 0 %}
+            <span class="rec-bar-wrap"><svg class="rec-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <rect class="rec-seg-pd" x="0" y="0" width="100" height="8"/>
+              {% if w_f %}<rect class="rec-seg-fatal" x="0" y="0" width="{{ w_f }}" height="8"/>{% endif %}
+              {% if w_i %}<rect class="rec-seg-inj" x="{{ w_f }}" y="0" width="{{ w_i }}" height="8"/>{% endif %}
+            </svg></span>
+            <ul class="rec-key">
+              <li><span class="key-dot key-fatal" aria-hidden="true"></span>Fatal <span class="mono">{{ crashes.fatal_crashes }}</span></li>
+              <li><span class="key-dot key-inj" aria-hidden="true"></span>Injury <span class="mono">{{ crashes.nonfatal_injury_crashes }}</span></li>
+              <li><span class="key-dot key-pd" aria-hidden="true"></span>Tow-away <span class="mono">{{ t - crashes.fatal_crashes - crashes.nonfatal_injury_crashes }}</span></li>
+            </ul>
+          </div>
+          <p class="rec-note"><span class="mono">{{ crashes.crashes_per_100_power_units if crashes.crashes_per_100_power_units is not none else "—" }}</span> crashes per 100 power units since <span class="mono">{{ crashes.window_start }}</span>. Reports do not assign fault.</p>
+          {% if crashes.recent %}
+          <details class="rec-drawer">
+            <summary><span>View {{ crashes.recent | length }} most recent crash{{ "" if crashes.recent | length == 1 else "es" }}</span><svg class="icon drawer-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="table-wrap">
+              <table class="rec-table">
+                <caption class="visually-hidden">Most recent DOT-reportable crashes for USDOT {{ carrier.dot_number }}</caption>
+                <thead><tr><th scope="col">Crash</th><th scope="col" class="num">Severity</th></tr></thead>
+                <tbody>
+                  {% for c in crashes.recent %}
+                  <tr>
+                    <td><span class="rec-row-top mono">{{ c.report_date or "—" }}</span><span class="rec-row-sub">{{ [c.city, c.report_state] | select | join(", ") or "Location not listed" }}{% if c.location %} · {{ c.location }}{% endif %}</span></td>
+                    <td class="num"><span class="sev-chips">{% if c.fatalities %}<span class="sev sev-fatal mono">{{ c.fatalities }} fatal</span>{% endif %}{% if c.injuries %}<span class="sev sev-inj mono">{{ c.injuries }} inj</span>{% endif %}{% if c.tow_away %}<span class="sev mono">Tow</span>{% endif %}{% if not c.fatalities and not c.injuries and not c.tow_away %}<span class="sev mono">—</span>{% endif %}</span></td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          {% endif %}
+          {% else %}
+          <div class="rec-empty rec-empty-ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><div><strong>No DOT-reportable crashes in 24 months</strong><span>Since <span class="mono">{{ crashes.window_start }}</span>.</span></div></div>
+          {% endif %}
+          {% endif %}
+        </article>
+      </div>
+    </section>
+
     <div class="kv-grid">
       <div class="panel reveal">
         <h3>Authority &amp; identity</h3>

@@ -414,6 +414,9 @@ def create_app(
             fmcsa=HealthFMCSAInfo(
                 dataset="data.transportation.gov/resource/az4n-8mr2.json",
                 socrata_token_configured=bool(cfg.socrata_app_token),
+                supplemental_datasets=(
+                    ["c5y8-a4uz", "wb4f-neki", "aayw-vxb3"] if cfg.supplemental_enabled else []
+                ),
             ),
         )
 
@@ -628,6 +631,9 @@ def create_app(
                 "cached": result.cached,
                 "stale": result.stale,
                 "fetched_at": result.fetched_at,
+                "insurance": result.insurance,
+                "revocations": result.revocations,
+                "crashes": result.crashes,
                 "jsonld_org": jsonld_org,
                 "pro_checkout_url": cfg.pro_checkout_url,
             },
@@ -819,10 +825,15 @@ def create_app(
 - `OVERDUE_MCS150` (+18 when >24 months old) / `MISSING_MCS150` (+12)
 - `FREE_WEBMAIL_DOMAIN` (+8 for personal webmail domains such as gmail.com, yahoo.com, hotmail.com, outlook.com, aol.com)
 - `ADDRESS_OR_PHONE_GAP` (+10 for PO Box, undeliverable/missing physical address, or missing phone)
+- Supplemental rules (each applies only when its dataset was fetched successfully; an unavailable dataset never adds points):
+  - Insurance `c5y8-a4uz` (for-hire carriers only): `BIPD_INSURANCE_CANCELLED` (+25, BMC-35 notice in effect with no replacement filing) / `BIPD_CANCELLATION_PENDING` (+10) / `BIPD_BELOW_FEDERAL_MINIMUM` (+20, highest BIPD limit < $300,000) / `BIPD_BELOW_750K` (+6)
+  - Authority orders `wb4f-neki`: `INVOLUNTARY_SUSPENSION_ACTIVE` (+25, served <=12 months, in effect, no later BIPD filing) / `INVOLUNTARY_SUSPENSION_PENDING` (+15) / `INVOLUNTARY_SUSPENSION_REFILED` (+8) / `INVOLUNTARY_SUSPENSION_HISTORICAL` (+6, 12-24 months) / `VOLUNTARY_SUSPENSION_RECENT` (+5)
+  - Crashes `aayw-vxb3` (24 months, per 100 power units): `FATAL_CRASH_24M` (+15, >= 1.0 fatal crashes per 100 units) / `ELEVATED_CRASH_RATE_24M` (+12, >= 25 per 100 units, min 3 crashes) / `ABOVE_AVERAGE_CRASH_RATE_24M` (+6, >= 15 per 100 units)
+  - Cancelled insurance, BIPD below every federal minimum, or an active involuntary suspension withhold positive credits.
 - Tiers: `LOW` (0-24), `MODERATE` (25-44), `HIGH` (45-69), `CRITICAL` (70-100)
 
 ## Data Source & Disclaimer
-Data is sourced from public U.S. DOT / FMCSA Socrata Open Data (`data.transportation.gov/resource/az4n-8mr2.json`) and cached for 12 hours. Scores are an automated verification aid only and not legal advice or insurance verification.
+Data is sourced from public U.S. DOT / FMCSA Socrata Open Data (`data.transportation.gov/resource/az4n-8mr2.json`, with insurance `c5y8-a4uz`, authority orders `wb4f-neki` and crashes `aayw-vxb3`) and cached for 12 hours. Scores are an automated verification aid only and not legal advice or insurance verification.
 """
         return PlainTextResponse(content, media_type="text/plain; charset=utf-8")
 

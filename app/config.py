@@ -6,6 +6,11 @@ import os
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+SOCRATA_RESOURCE_ROOT = "https://data.transportation.gov/resource"
+DEFAULT_INSURANCE_URL = f"{SOCRATA_RESOURCE_ROOT}/c5y8-a4uz.json"
+DEFAULT_REVOCATIONS_URL = f"{SOCRATA_RESOURCE_ROOT}/wb4f-neki.json"
+DEFAULT_CRASHES_URL = f"{SOCRATA_RESOURCE_ROOT}/aayw-vxb3.json"
+
 
 def _env_float(name: str, default: float) -> float:
     raw = os.getenv(name)
@@ -25,6 +30,14 @@ def _env_int(name: str, default: int) -> int:
         return int(raw.strip())
     except ValueError:
         return default
+
+
+def _env_https_url(name: str, default: str) -> str:
+    """Operator-supplied dataset URL; anything that is not plain https falls back to the default."""
+    raw = (os.getenv(name) or "").strip()
+    if not raw or not raw.startswith("https://") or any(ch.isspace() for ch in raw):
+        return default
+    return raw
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -52,6 +65,14 @@ class Settings:
     fmcsa_max_retries: int = 3
     trust_proxy_headers: bool = True
     log_level: str = "INFO"
+    # Supplemental FMCSA datasets fetched in parallel on single-carrier lookups.
+    socrata_insurance_url: str = DEFAULT_INSURANCE_URL
+    socrata_revocations_url: str = DEFAULT_REVOCATIONS_URL
+    socrata_crashes_url: str = DEFAULT_CRASHES_URL
+    supplemental_enabled: bool = True
+    supplemental_timeout_seconds: float = 6.0
+    # How soon a dataset that was unavailable on the last lookup is retried.
+    supplemental_retry_seconds: float = 300.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -79,6 +100,14 @@ class Settings:
             fmcsa_max_retries=_env_int("FMCSA_MAX_RETRIES", 3),
             trust_proxy_headers=_env_bool("TRUST_PROXY_HEADERS", True),
             log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
+            socrata_insurance_url=_env_https_url("SOCRATA_INSURANCE_URL", DEFAULT_INSURANCE_URL),
+            socrata_revocations_url=_env_https_url(
+                "SOCRATA_REVOCATIONS_URL", DEFAULT_REVOCATIONS_URL
+            ),
+            socrata_crashes_url=_env_https_url("SOCRATA_CRASHES_URL", DEFAULT_CRASHES_URL),
+            supplemental_enabled=_env_bool("SUPPLEMENTAL_ENABLED", True),
+            supplemental_timeout_seconds=_env_float("SUPPLEMENTAL_TIMEOUT_SECONDS", 6.0),
+            supplemental_retry_seconds=_env_float("SUPPLEMENTAL_RETRY_SECONDS", 300.0),
         )
 
 

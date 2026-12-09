@@ -22,6 +22,28 @@ class CachedCarrier:
     fetched_at: float
     view_count: int
     stale: bool
+    # Supplemental enrichment JSON (None for rows cached before the migration or
+    # warmed by search results, which only carry census data).
+    supplemental: dict[str, Any] | None = None
+    supplemental_fetched_at: float | None = None
+
+
+# Columns added after the first production release. ALTER TABLE ... ADD COLUMN keeps
+# every pre-existing cached row readable; the new columns are simply NULL there.
+_CARRIER_CACHE_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("supplemental_json", "TEXT"),
+    ("supplemental_fetched_at", "REAL"),
+)
+
+
+def _decode_supplemental(raw: Any) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    try:
+        decoded = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return decoded if isinstance(decoded, dict) else None
 
 
 class Database:
@@ -118,6 +140,13 @@ class Database:
                     ON pro_leads (created_at DESC);
                 """
             )
+            existing = {
+                str(row["name"]) for row in conn.execute("PRAGMA table_info(carrier_cache)")
+            }
+            for column, col_type in _CARRIER_CACHE_MIGRATIONS:
+                if column not in existing:
+                    # Names come from the constant tuple above, never from input.
+                    conn.execute(f"ALTER TABLE carrier_cache ADD COLUMN {column} {col_type}")
 
     def close(self) -> None:
         with self._lock:
@@ -136,7 +165,8 @@ class Database:
         with self._session() as conn:
             row = conn.execute(
                 """
-                SELECT dot_number, raw_json, fetched_at, view_count
+                SELECT dot_number, raw_json, fetched_at, view_count,
+                       supplemental_json, supplemental_fetched_at
                 FROM carrier_cache
                 WHERE dot_number = ?
                 """,
@@ -154,6 +184,12 @@ class Database:
             fetched_at=fetched_at,
             view_count=int(row["view_count"]),
             stale=is_stale,
+            supplemental=_decode_supplemental(row["supplemental_json"]),
+            supplemental_fetched_at=(
+                float(row["supplemental_fetched_at"])
+                if row["supplemental_fetched_at"] is not None
+                else None
+            ),
         )
 
     def get_cached_carriers_bulk(
@@ -169,7 +205,8 @@ class Database:
         with self._session() as conn:
             rows = conn.execute(
                 f"""
-                SELECT dot_number, raw_json, fetched_at, view_count
+                SELECT dot_number, raw_json, fetched_at, view_count,
+                       supplemental_json, supplemental_fetched_at
                 FROM carrier_cache
                 WHERE dot_number IN ({placeholders})
                 """,
@@ -186,6 +223,12 @@ class Database:
                     fetched_at=fetched_at,
                     view_count=int(row["view_count"]),
                     stale=False,
+                    supplemental=_decode_supplemental(row["supplemental_json"]),
+                    supplemental_fetched_at=(
+                        float(row["supplemental_fetched_at"])
+                        if row["supplemental_fetched_at"] is not None
+                        else None
+                    ),
                 )
         return results
 
@@ -201,17 +244,35 @@ class Database:
         risk_score: int,
         risk_level: str,
         fetched_at: float | None = None,
+        supplemental: dict[str, Any] | None = None,
+        supplemental_fetched_at: float | None = None,
     ) -> float:
+        """Insert or refresh a census row.
+
+        Passing ``supplemental=None`` (search warming, batch) keeps whatever enrichment
+        is already cached for the carrier instead of wiping it.
+        """
         ts = fetched_at if fetched_at is not None else time.time()
         raw_json = json.dumps(raw_record, separators=(",", ":"), ensure_ascii=True)
+        supp_json = (
+            json.dumps(supplemental, separators=(",", ":"), ensure_ascii=True)
+            if supplemental is not None
+            else None
+        )
+        supp_ts = (
+            (supplemental_fetched_at if supplemental_fetched_at is not None else ts)
+            if supplemental is not None
+            else None
+        )
         with self._session() as conn:
             conn.execute(
                 """
                 INSERT INTO carrier_cache (
                     dot_number, raw_json, legal_name, dba_name, phy_state,
-                    status_code, risk_score, risk_level, fetched_at
+                    status_code, risk_score, risk_level, fetched_at,
+                    supplemental_json, supplemental_fetched_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(dot_number) DO UPDATE SET
                     raw_json = excluded.raw_json,
                     legal_name = excluded.legal_name,
@@ -220,7 +281,13 @@ class Database:
                     status_code = excluded.status_code,
                     risk_score = excluded.risk_score,
                     risk_level = excluded.risk_level,
-                    fetched_at = excluded.fetched_at
+                    fetched_at = excluded.fetched_at,
+                    supplemental_json = COALESCE(
+                        excluded.supplemental_json, carrier_cache.supplemental_json
+                    ),
+                    supplemental_fetched_at = COALESCE(
+                        excluded.supplemental_fetched_at, carrier_cache.supplemental_fetched_at
+                    )
                 """,
                 (
                     dot_number,
@@ -232,9 +299,35 @@ class Database:
                     risk_score,
                     risk_level,
                     ts,
+                    supp_json,
+                    supp_ts,
                 ),
             )
         return ts
+
+    def update_supplemental(
+        self,
+        dot_number: str,
+        *,
+        supplemental: dict[str, Any],
+        supplemental_fetched_at: float,
+        risk_score: int | None = None,
+        risk_level: str | None = None,
+    ) -> None:
+        """Attach enrichment to an existing cached row without touching census freshness."""
+        supp_json = json.dumps(supplemental, separators=(",", ":"), ensure_ascii=True)
+        with self._session() as conn:
+            conn.execute(
+                """
+                UPDATE carrier_cache
+                SET supplemental_json = ?,
+                    supplemental_fetched_at = ?,
+                    risk_score = COALESCE(?, risk_score),
+                    risk_level = COALESCE(?, risk_level)
+                WHERE dot_number = ?
+                """,
+                (supp_json, supplemental_fetched_at, risk_score, risk_level, dot_number),
+            )
 
     def record_carrier_view(self, dot_number: str) -> None:
         now = time.time()
