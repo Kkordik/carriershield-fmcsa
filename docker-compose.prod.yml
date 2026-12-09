@@ -1,0 +1,10 @@
+services:
+  carriershield:
+    container_name: carriershield-app
+    networks:
+      - default
+      - deploy_default
+
+networks:
+  deploy_default:
+    external: true

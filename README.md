@@ -58,7 +58,7 @@ cp .env.example .env
 
 ```bash
 cp .env.example .env
-# Configure SOCRATA_APP_TOKEN, PUBLIC_BASE_URL=https://deckme.io, IP_HASH_SALT
+# Configure SOCRATA_APP_TOKEN, PUBLIC_BASE_URL=https://carriershield.velagridlabs.com, IP_HASH_SALT
 mkdir -p data && chown 10001:10001 data
 docker compose up -d --build
 ```
@@ -66,7 +66,21 @@ docker compose up -d --build
 Container listens on `8000` and maps to `127.0.0.1:3300` on the host for reverse proxying via Caddy:
 
 ```caddyfile
-deckme.io {
+carriershield.velagridlabs.com {
     reverse_proxy 127.0.0.1:3300
 }
+```
+
+### Production (`hel1`, https://carriershield.velagridlabs.com)
+
+Production runs on `hel1` behind the shared Caddy container (`deploy-caddy-1`,
+Caddyfile at `/opt/deckme/deploy/Caddyfile`). The `docker-compose.prod.yml`
+override names the container `carriershield-app` and joins it to the external
+`deploy_default` network so Caddy proxies to `carriershield-app:8000` directly.
+DNS is a proxied Cloudflare `A` record in the `velagridlabs.com` zone (SSL mode
+Full (strict); Caddy obtains the origin certificate via ACME HTTP-01).
+
+```bash
+cd /opt/carriershield
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```

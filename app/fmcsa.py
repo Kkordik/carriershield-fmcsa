@@ -739,7 +739,7 @@ class FMCSAClient:
     def _create_client(self) -> httpx.AsyncClient:
         headers = {
             "Accept": "application/json",
-            "User-Agent": "CarrierShield-VelaGrid/1.0 (+https://deckme.io)",
+            "User-Agent": "CarrierShield-VelaGrid/1.0 (+https://carriershield.velagridlabs.com)",
         }
         if self.settings.socrata_app_token:
             headers["X-App-Token"] = self.settings.socrata_app_token

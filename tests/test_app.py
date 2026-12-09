@@ -413,7 +413,7 @@ def _build_test_client(
 
     settings = Settings(
         socrata_app_token="test-secret-token-never-expose",
-        public_base_url="https://deckme.io",
+        public_base_url="https://carriershield.velagridlabs.com",
         database_path=":memory:",
         cache_ttl_hours=12.0,
         pro_checkout_url=pro_checkout_url,
@@ -589,7 +589,7 @@ class TestSSRAndSecurity:
                 "<title>USDOT 264184 — SCHNEIDER NATIONAL CARRIERS INC Safety &amp; Double-Brokering Risk Check | CarrierShield</title>"
                 in html
             )
-            assert '<link rel="canonical" href="https://deckme.io/carrier/264184">' in html
+            assert '<link rel="canonical" href="https://carriershield.velagridlabs.com/carrier/264184">' in html
             assert 'application/ld+json' in html
             assert '"@type":"Organization"' in html
             assert "Export JSON" in html
@@ -599,11 +599,11 @@ class TestSSRAndSecurity:
             sm = client.get("/sitemap.xml")
             assert sm.status_code == 200
             assert "application/xml" in sm.headers["content-type"]
-            assert "<loc>https://deckme.io/</loc>" in sm.text
-            assert "<loc>https://deckme.io/batch</loc>" in sm.text
-            assert "<loc>https://deckme.io/docs</loc>" in sm.text
-            assert "<loc>https://deckme.io/llms.txt</loc>" in sm.text
-            assert "<loc>https://deckme.io/carrier/264184</loc>" in sm.text
+            assert "<loc>https://carriershield.velagridlabs.com/</loc>" in sm.text
+            assert "<loc>https://carriershield.velagridlabs.com/batch</loc>" in sm.text
+            assert "<loc>https://carriershield.velagridlabs.com/docs</loc>" in sm.text
+            assert "<loc>https://carriershield.velagridlabs.com/llms.txt</loc>" in sm.text
+            assert "<loc>https://carriershield.velagridlabs.com/carrier/264184</loc>" in sm.text
 
     def test_xss_and_jsonld_script_breakout_escaping(self) -> None:
         client, _ = _build_test_client()
@@ -647,7 +647,7 @@ class TestSSRAndSecurity:
 
             robots = client.get("/robots.txt")
             assert robots.status_code == 200
-            assert "Sitemap: https://deckme.io/sitemap.xml" in robots.text
+            assert "Sitemap: https://carriershield.velagridlabs.com/sitemap.xml" in robots.text
 
             llms = client.get("/llms.txt")
             assert llms.status_code == 200
@@ -701,7 +701,7 @@ def test_live_fmcsa_socrata_integration() -> None:
 
     settings = Settings(
         socrata_app_token=token,
-        public_base_url="https://deckme.io",
+        public_base_url="https://carriershield.velagridlabs.com",
         database_path=":memory:",
         cache_ttl_hours=12.0,
         fmcsa_timeout_seconds=20.0,
@@ -730,4 +730,4 @@ def test_live_fmcsa_socrata_integration() -> None:
         # Sitemap dynamically exposes the live viewed carrier
         sitemap = client.get("/sitemap.xml")
         assert sitemap.status_code == 200
-        assert "https://deckme.io/carrier/264184" in sitemap.text
+        assert "https://carriershield.velagridlabs.com/carrier/264184" in sitemap.text

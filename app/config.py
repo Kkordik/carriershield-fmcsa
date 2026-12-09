@@ -52,7 +52,7 @@ class Settings:
     app_name: str = "CarrierShield by VelaGrid"
     socrata_base_url: str = "https://data.transportation.gov/resource/az4n-8mr2.json"
     socrata_app_token: str = field(default="", repr=False)
-    public_base_url: str = "https://deckme.io"
+    public_base_url: str = "https://carriershield.velagridlabs.com"
     database_path: str = "./data/carriershield.db"
     cache_ttl_hours: float = 12.0
     search_cache_ttl_hours: float = 1.0
@@ -76,9 +76,9 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        base_url = os.getenv("PUBLIC_BASE_URL", "https://deckme.io").strip().rstrip("/")
+        base_url = os.getenv("PUBLIC_BASE_URL", "https://carriershield.velagridlabs.com").strip().rstrip("/")
         if not base_url:
-            base_url = "https://deckme.io"
+            base_url = "https://carriershield.velagridlabs.com"
         return cls(
             socrata_base_url=os.getenv(
                 "SOCRATA_BASE_URL",

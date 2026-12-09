@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     DATABASE_PATH=/app/data/carriershield.db \
-    PUBLIC_BASE_URL=https://deckme.io
+    PUBLIC_BASE_URL=https://carriershield.velagridlabs.com
 
 WORKDIR /app
 
