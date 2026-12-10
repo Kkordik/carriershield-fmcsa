@@ -19,12 +19,26 @@ class RiskFactor(BaseModel):
     detail: str
 
 
+ScoreLevel = Literal["LOW", "MODERATE", "HIGH", "CRITICAL"]
+# INCOMPLETE replaces LOW when a supplemental check did not answer: a clean score
+# built from partial data is never shown as a low-risk verdict.
+RiskLevel = Literal["LOW", "MODERATE", "HIGH", "CRITICAL", "INCOMPLETE"]
+CheckState = Literal["checked", "not_checked"]
+
+
 class RiskAssessment(BaseModel):
     score: int = Field(..., ge=0, le=100)
-    level: Literal["LOW", "MODERATE", "HIGH", "CRITICAL"]
+    level: RiskLevel
     summary: str
     factors: list[RiskFactor] = Field(default_factory=list)
     disclaimer: str
+    # Tier the score maps to from the checks that did answer. Equals ``level``
+    # unless the LOW verdict was withheld (level INCOMPLETE).
+    score_level: ScoreLevel | None = None
+    # False when any supplemental dataset failed, timed out or was not queried.
+    # MODERATE / HIGH / CRITICAL are then floors: missing data can only add findings.
+    complete: bool = True
+    missing_checks: list[str] = Field(default_factory=list)
 
 
 class CarrierProfile(BaseModel):
@@ -281,6 +295,11 @@ class CarrierResponse(BaseModel):
     operating_status: OperatingStatus | None = None
     datasets: DatasetFetchStatus = Field(default_factory=DatasetFetchStatus)
     supplemental_fetched_at: str | None = None
+    # Which screening checks answered for this row. "incomplete" means at least one
+    # supplemental dataset is listed in ``missing_checks`` and LOW is withheld.
+    screening_status: Literal["complete", "incomplete"] = "complete"
+    checks_status: dict[str, CheckState] = Field(default_factory=dict)
+    missing_checks: list[str] = Field(default_factory=list)
 
 
 class SearchResultItem(BaseModel):
@@ -322,6 +341,9 @@ class BatchResponse(BaseModel):
     not_found: list[str] = Field(default_factory=list)
     results: list[CarrierResponse] = Field(default_factory=list)
     disclaimer: str
+    # Rows whose every supplemental check answered vs rows marked incomplete.
+    screening_complete: int = 0
+    screening_incomplete: int = 0
 
 
 class LeadRequest(BaseModel):

@@ -658,8 +658,18 @@ class TestFetchAndFallback:
         data = resp.json()
         assert set(data["datasets"].values()) == {"ok", "unavailable"}
         assert data["datasets"]["census"] == "ok"
-        assert data["risk"] == json.loads(evaluate_carrier_risk(AKA).model_dump_json())
+        census_only = json.loads(evaluate_carrier_risk(AKA).model_dump_json())
+        # Same score and rules, but with three checks missing the LOW verdict is withheld.
+        assert census_only["level"] == "LOW"
+        assert data["risk"]["score"] == census_only["score"]
+        assert data["risk"]["factors"] == census_only["factors"]
+        assert data["risk"]["level"] == "INCOMPLETE"
+        assert data["risk"]["score_level"] == "LOW"
+        assert data["risk"]["complete"] is False
+        assert data["missing_checks"] == ["insurance", "revocations", "crashes"]
+        assert data["screening_status"] == "incomplete"
         assert page.text.count("Temporarily unavailable from FMCSA") == 3
+        assert 'data-l="LOW"' not in page.text and 'data-l="INCOMPLETE"' in page.text
         assert counter["upstream_calls"] == 1
 
     def test_one_crash_query_failing_marks_crashes_unavailable(self) -> None:
@@ -983,14 +993,15 @@ class TestSQLiteCache:
             data = client.post(
                 "/api/v1/batch", json={"dot_numbers": ["871751", "3336264"]}
             ).json()
-        # Only the row without fresh enrichment gets the two bulk status queries
-        # (OOS orders + operating authority); insurance etc. are still not fetched.
-        assert counter["supplemental_calls"] == before + 2
+        # 871751 has fresh enrichment from the single lookup and costs nothing. The
+        # cold row gets the full suite: OOS + authority in two bulk queries, then
+        # insurance, revocations and the two crash queries (T-034).
+        assert counter["supplemental_calls"] == before + 6
         by_dot = {r["carrier"]["dot_number"]: r for r in data["results"]}
         assert by_dot["871751"]["datasets"]["insurance"] == "ok"
-        assert by_dot["3336264"]["datasets"]["insurance"] == "not_queried"
-        assert by_dot["3336264"]["datasets"]["out_of_service"] == "ok"
-        assert by_dot["3336264"]["datasets"]["authority"] == "ok"
+        assert set(by_dot["3336264"]["datasets"].values()) == {"ok"}
+        assert by_dot["3336264"]["screening_status"] == "complete"
+        assert by_dot["3336264"]["missing_checks"] == []
 
 
 # =============================================================================

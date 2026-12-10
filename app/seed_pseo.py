@@ -38,6 +38,7 @@ from app.fmcsa import (
     build_carrier_response,
     load_supplemental,
     parse_oos_rows,
+    stored_risk_level,
     validate_state_code,
 )
 from app.models import SupplementalData
@@ -253,7 +254,7 @@ def prepare_batch(
                 "phy_state": resp.carrier.phy_state or "",
                 "status_code": resp.carrier.status_code,
                 "risk_score": resp.risk.score,
-                "risk_level": resp.risk.level,
+                "risk_level": stored_risk_level(resp),
             }
         )
     return prepared, skipped, enriched

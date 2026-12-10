@@ -302,6 +302,19 @@ def _parse_batch_textarea(raw_text: str) -> list[str]:
     return cleaned
 
 
+def _batch_response(results: list[CarrierResponse], not_found: list[str]) -> BatchResponse:
+    incomplete = sum(1 for r in results if r.screening_status != "complete")
+    return BatchResponse(
+        requested=len(results) + len(not_found),
+        found=len(results),
+        not_found=not_found,
+        results=results,
+        disclaimer=RISK_DISCLAIMER,
+        screening_complete=len(results) - incomplete,
+        screening_incomplete=incomplete,
+    )
+
+
 def create_app(
     *,
     settings: Settings | None = None,
@@ -481,13 +494,7 @@ def create_app(
         _enforce_rate_limit(request, "api_batch", cfg.rate_limit_batch_rpm)
         try:
             results, not_found = await client.get_carriers_batch(payload.dot_numbers)
-            return BatchResponse(
-                requested=len(results) + len(not_found),
-                found=len(results),
-                not_found=not_found,
-                results=results,
-                disclaimer=RISK_DISCLAIMER,
-            )
+            return _batch_response(results, not_found)
         except FMCSAValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FMCSAUpstreamError as exc:
@@ -717,13 +724,7 @@ def create_app(
         else:
             try:
                 results, not_found = await client.get_carriers_batch(parsed)
-                batch_response = BatchResponse(
-                    requested=len(results) + len(not_found),
-                    found=len(results),
-                    not_found=not_found,
-                    results=results,
-                    disclaimer=RISK_DISCLAIMER,
-                )
+                batch_response = _batch_response(results, not_found)
             except FMCSAValidationError as exc:
                 error_message = str(exc)
                 status_code = 422
@@ -1095,7 +1096,8 @@ def create_app(
   - Crashes `aayw-vxb3` (24 months, per 100 power units): `FATAL_CRASH_24M` (+15, >= 1.0 fatal crashes per 100 units) / `ELEVATED_CRASH_RATE_24M` (+12, >= 25 per 100 units, min 3 crashes) / `ABOVE_AVERAGE_CRASH_RATE_24M` (+6, >= 15 per 100 units)
   - Out-of-service orders `p2mt-9ige`: `FMCSA_OUT_OF_SERVICE_ORDER` (+85, any order with no rescind date; forces `CRITICAL`, minimum score 85, and the carrier is never labelled Active) / `OOS_ORDER_RESCINDED` (0, rescinded orders shown as history)
   - Operating authority `inys-ebih` (for-hire carriers and brokers): `OPERATING_AUTHORITY_INACTIVE` (+45, every authority inactive or withdrawn) / `OPERATING_AUTHORITY_PENDING` (+45, only pending authority, not yet granted). No row means "not listed", which is not scored.
-  - Each carrier response carries `operating_status` (`OUT_OF_SERVICE`, `USDOT_INACTIVE`, `AUTHORITY_INACTIVE`, `AUTHORITY_PENDING`, `ACTIVE`, or `ACTIVE_UNVERIFIED` when the OOS check could not run). Batch and search results include the OOS and authority check too.
+  - Each carrier response carries `operating_status` (`OUT_OF_SERVICE`, `USDOT_INACTIVE`, `AUTHORITY_INACTIVE`, `AUTHORITY_PENDING`, `ACTIVE`, or `ACTIVE_UNVERIFIED` when the OOS check could not run). Search results include the OOS and authority check; batch rows run every supplemental check.
+- Screening completeness: each carrier and batch row carries `screening_status` (`complete` / `incomplete`), `checks_status` and `missing_checks`. If any supplemental dataset failed or timed out, a would-be `LOW` is reported as `risk.level = "INCOMPLETE"`; `MODERATE`/`HIGH`/`CRITICAL` stay as floors so confirmed findings still surface.
   - An out-of-service order, cancelled insurance, BIPD below every federal minimum, an active involuntary suspension, or inactive / pending authority withhold positive credits.
 - Tiers: `LOW` (0-24), `MODERATE` (25-44), `HIGH` (45-69), `CRITICAL` (70-100)
 

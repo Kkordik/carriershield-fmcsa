@@ -55,11 +55,17 @@
     var TIP0 = tipEl ? tipEl.textContent : "";
 
     var factors = [], off = {}, base = scEl ? parseInt(scEl.textContent, 10) : 0, label = "";
+    // A record whose supplemental checks did not all answer never reads LOW.
+    var incomplete = root.hasAttribute("data-field-incomplete");
     var W = 0, H = 0, N = 0, g = 12, K = 1, eps = 900, FX, FY, FA, FB, poles = [], zones = [], wide = false;
     var tmx = -1e4, tmy = 0, pmx = -1e4, pmy = 0, ph = 0, phT = 0, visible = true, dirty = true, rs = 7, raf = 0;
     function rand() { rs = (rs * 16807) % 2147483647; return rs / 2147483647; }
 
-    function level(s) { for (var i = 0; i < tiers.length; i++) { if (s >= tiers[i][0]) { return tiers[i][1]; } } return "LOW"; }
+    function level(s) {
+      var l = "LOW";
+      for (var i = 0; i < tiers.length; i++) { if (s >= tiers[i][0]) { l = tiers[i][1]; break; } }
+      return incomplete && l === "LOW" ? "INCOMPLETE" : l;
+    }
     function rescore() {
       var on = factors.filter(function (f) { return !off[f.code]; });
       var vd = on.some(function (f) { return voids.indexOf(f.code) !== -1; });
@@ -266,6 +272,7 @@
       while (fxEl.firstChild) { fxEl.removeChild(fxEl.firstChild); }
       fxEl.appendChild(tpl.content.cloneNode(true));
       base = parseInt(tpl.getAttribute("data-score"), 10) || 0;
+      incomplete = false;
       setPressed(key); setRecord(tpl.getAttribute("data-dot"), "SYNTHETIC EXAMPLE", false);
       if (liveEl) { liveEl.hidden = true; }
       if (tipEl) { tipEl.textContent = TIP0; }
@@ -291,6 +298,7 @@
       while (fxEl.firstChild) { fxEl.removeChild(fxEl.firstChild); }
       (risk.factors || []).forEach(function (f) { fxEl.appendChild(liveItem(f)); });
       base = parseInt(risk.score, 10) || 0;
+      incomplete = risk.complete === false;
       setPressed(""); setRecord(carrier.dot_number || dot, "LIVE FMCSA RECORD", true);
       if (liveEl) {
         liveEl.hidden = false;

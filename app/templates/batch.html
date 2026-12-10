@@ -8,7 +8,7 @@
   <div class="container">
     <span class="eyebrow">Batch screener</span>
     <h1>Screen 20 carriers in one run.</h1>
-    <p class="page-lead">Paste USDOT numbers. Get status, fleet, filings and risk score — export as CSV.</p>
+    <p class="page-lead">Paste USDOT numbers. Every row is checked against census, insurance, suspensions, crashes, out-of-service orders and operating authority — export as CSV.</p>
   </div>
 </section>
 
@@ -55,7 +55,7 @@
 
 <span class="tok-dim">{</span>
   <span class="tok-key">"requested"</span>: <span class="tok-num">4</span>, <span class="tok-key">"found"</span>: <span class="tok-num">4</span>,
-  <span class="tok-key">"results"</span>: [{ <span class="tok-key">"risk"</span>: { <span class="tok-key">"score"</span>: <span class="tok-num">0</span>, <span class="tok-key">"level"</span>: <span class="tok-str">"LOW"</span> }, <span class="tok-dim">…</span> }]
+  <span class="tok-key">"results"</span>: [{ <span class="tok-key">"risk"</span>: { <span class="tok-key">"score"</span>: <span class="tok-num">0</span>, <span class="tok-key">"level"</span>: <span class="tok-str">"LOW"</span> }, <span class="tok-key">"screening_status"</span>: <span class="tok-str">"complete"</span>, <span class="tok-dim">…</span> }]
 <span class="tok-dim">}</span></span></pre>
         <div class="term-foot">
           <span class="term-note">Same rules, full JSON breakdown per carrier.</span>
@@ -72,6 +72,9 @@
           {% if batch_response.not_found %}
           <p class="muted small">Not found in FMCSA records: <span class="mono">{{ batch_response.not_found | join(", ") }}</span></p>
           {% endif %}
+          {% if batch_response.results %}
+          <p class="muted small" data-screening-summary data-complete="{{ batch_response.screening_complete }}" data-incomplete="{{ batch_response.screening_incomplete }}">Full screening: <span class="mono">{{ batch_response.screening_complete }}/{{ batch_response.found }}</span> rows · 6 checks each</p>
+          {% endif %}
         </div>
         {% if batch_response.results %}
         <button type="button" class="btn btn-solid btn-sm" data-download-csv data-export-csv>
@@ -79,6 +82,13 @@
         </button>
         {% endif %}
       </div>
+
+      {% if batch_response.screening_incomplete %}
+      <div class="alert alert-warn batch-incomplete-alert" role="status" data-incomplete-alert>
+        <strong>{{ batch_response.screening_incomplete }} of {{ batch_response.found }} row{{ "" if batch_response.found == 1 else "s" }} could not be fully checked.</strong>
+        An FMCSA dataset did not answer in time, so those rows show <span class="badge badge-incomplete">Incomplete</span> instead of LOW. MODERATE, HIGH and CRITICAL on an incomplete row are floors. Re-run the batch or open the carrier to retry.
+      </div>
+      {% endif %}
 
       {% if batch_response.results %}
       <div class="table-wrap">
@@ -94,6 +104,7 @@
               <th>MCS-150</th>
               <th class="num">Risk Score</th>
               <th>Risk Level</th>
+              <th>Checks</th>
               <th>Key Signals</th>
             </tr>
           </thead>
@@ -105,6 +116,7 @@
               </td>
               <td data-csv="{{ item.carrier.legal_name }}">
                 <a href="/carrier/{{ item.carrier.dot_number }}"><strong>{{ item.carrier.legal_name }}</strong></a>
+                <span class="row-verdict" data-row-verdict><span class="badge badge-{{ item.risk.level | lower }}">{{ item.risk.level }}</span><span class="mono">{{ item.risk.score }}/100</span>{% if item.missing_checks and item.risk.level != 'INCOMPLETE' %}<span class="badge badge-incomplete">Incomplete</span>{% endif %}</span>
               </td>
               {% set op = item.operating_status %}
               <td data-csv="{{ op.label if op else item.carrier.status_label }}">
@@ -117,8 +129,17 @@
               <td class="mono" data-csv="{{ item.carrier.add_date or '' }}">{{ item.carrier.add_date or "—" }}</td>
               <td class="mono" data-csv="{{ item.carrier.mcs150_date or 'Missing' }}">{{ item.carrier.mcs150_date or "Missing" }}</td>
               <td class="mono num" data-csv="{{ item.risk.score }}"><strong>{{ item.risk.score }}/100</strong></td>
-              <td data-csv="{{ item.risk.level }}">
-                <span class="badge badge-{{ item.risk.level | lower }}">{{ item.risk.level }}</span>
+              <td data-csv="{{ item.risk.level }}{% if not item.risk.complete and item.risk.level != 'INCOMPLETE' %} (floor){% endif %}">
+                <span class="badge badge-{{ item.risk.level | lower }}" data-risk-level="{{ item.risk.level }}">{{ item.risk.level }}</span>
+              </td>
+              {% set missing = item.missing_checks %}
+              <td class="small" data-screening="{{ item.screening_status }}" data-csv="{% if missing %}Incomplete - not checked: {{ missing | join('; ') }}{% else %}Complete (6/6){% endif %}">
+                {% if missing %}
+                <span class="badge badge-incomplete" title="Not checked: {{ missing | join(', ') }}">Incomplete</span>
+                <span class="check-missing">Not checked: {% for m in missing %}<span class="mono code-chip" data-missing-check="{{ m }}">{{ {"insurance": "insurance", "revocations": "suspensions", "crashes": "crashes", "out_of_service": "OOS orders", "authority": "authority"}.get(m, m) }}</span>{% endfor %}</span>
+                {% else %}
+                <span class="badge badge-checked">6/6 checked</span>
+                {% endif %}
               </td>
               <td class="small" data-csv="{% for f in item.risk.factors %}{{ f.code }}({{ f.points }}){% if not loop.last %}; {% endif %}{% endfor %}">
                 {% if item.risk.factors %}

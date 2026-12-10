@@ -41,7 +41,11 @@ from app.models import (
     SearchResultItem,
     SupplementalData,
 )
-from app.risk_engine import evaluate_carrier_risk, parse_fmcsa_date
+from app.risk_engine import (
+    apply_screening_completeness,
+    evaluate_carrier_risk,
+    parse_fmcsa_date,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -862,6 +866,16 @@ SUPPLEMENTAL_NAMES: tuple[str, ...] = (
     "out_of_service",
     "authority",
 )
+SUPPLEMENTAL_DEFAULTS: dict[str, type] = {
+    "insurance": InsuranceSummary,
+    "revocations": RevocationSummary,
+    "crashes": CrashSummary,
+    "out_of_service": OutOfServiceSummary,
+    "authority": AuthoritySummary,
+}
+# OOS orders and operating authority are fetched for a whole batch in two IN-list
+# queries; the rest are per-USDOT queries.
+BULK_STATUS_NAMES: frozenset[str] = frozenset({"out_of_service", "authority"})
 
 
 def merge_supplemental(
@@ -919,6 +933,8 @@ def build_carrier_response(
         authority=supp.authority,
         as_of=as_of,
     )
+    statuses = {name: getattr(supp, name).status for name in SUPPLEMENTAL_NAMES}
+    risk = apply_screening_completeness(risk, statuses)
     operating = derive_operating_status(profile, supp.out_of_service, supp.authority)
     if operating.code == "OUT_OF_SERVICE":
         profile = profile.model_copy(update={"status_label": "Out of Service (federal order)"})
@@ -952,7 +968,21 @@ def build_carrier_response(
             authority=supp.authority.status,
         ),
         supplemental_fetched_at=supp_iso,
+        screening_status="complete" if risk.complete else "incomplete",
+        checks_status={
+            "census": "checked",
+            **{
+                name: ("checked" if status == "ok" else "not_checked")
+                for name, status in statuses.items()
+            },
+        },
+        missing_checks=list(risk.missing_checks),
     )
+
+
+def stored_risk_level(resp: CarrierResponse) -> str:
+    """Tier persisted in the cache index (pSEO / stats): the score's own tier."""
+    return resp.risk.score_level or resp.risk.level
 
 
 class FMCSAClient:
@@ -1088,7 +1118,7 @@ class FMCSAClient:
             phy_state=resp.carrier.phy_state or "",
             status_code=resp.carrier.status_code,
             risk_score=stored.risk.score,
-            risk_level=stored.risk.level,
+            risk_level=stored_risk_level(stored),
             fetched_at=now,
             supplemental=supplemental.model_dump(mode="json") if supplemental else None,
             supplemental_fetched_at=supplemental.fetched_at if supplemental else None,
@@ -1274,30 +1304,32 @@ class FMCSAClient:
         raw_dot: str,
         *,
         as_of: date | None = None,
+        datasets: tuple[str, ...] = SUPPLEMENTAL_NAMES,
     ) -> SupplementalData:
-        """Fetch every supplemental dataset concurrently. Never raises for upstream errors."""
+        """Fetch supplemental datasets concurrently. Never raises for upstream errors.
+
+        ``datasets`` limits the fetch to a subset; the others stay ``not_queried``.
+        Each dataset is bounded by its own timeout and fails to ``unavailable`` alone.
+        """
         dot_number = validate_dot_number(raw_dot)
         if not self.settings.supplemental_enabled:
             return SupplementalData()
         today = as_of or date.today()
         budget = max(0.5, self.settings.supplemental_timeout_seconds) + 1.0
+        fetchers = {
+            "insurance": lambda: self._fetch_insurance(dot_number),
+            "revocations": lambda: self._fetch_revocations(dot_number),
+            "crashes": lambda: self._fetch_crashes(dot_number, today),
+            "out_of_service": lambda: self._fetch_out_of_service(dot_number),
+            "authority": lambda: self._fetch_authority(dot_number),
+        }
+        names = [name for name in SUPPLEMENTAL_NAMES if name in datasets]
         results = await asyncio.gather(
-            asyncio.wait_for(self._fetch_insurance(dot_number), budget),
-            asyncio.wait_for(self._fetch_revocations(dot_number), budget),
-            asyncio.wait_for(self._fetch_crashes(dot_number, today), budget),
-            asyncio.wait_for(self._fetch_out_of_service(dot_number), budget),
-            asyncio.wait_for(self._fetch_authority(dot_number), budget),
+            *(asyncio.wait_for(fetchers[name](), budget) for name in names),
             return_exceptions=True,
         )
         parts: dict[str, Any] = {}
-        defaults = {
-            "insurance": InsuranceSummary,
-            "revocations": RevocationSummary,
-            "crashes": CrashSummary,
-            "out_of_service": OutOfServiceSummary,
-            "authority": AuthoritySummary,
-        }
-        for name, result in zip(SUPPLEMENTAL_NAMES, results):
+        for name, result in zip(names, results):
             if isinstance(result, BaseException):
                 if isinstance(result, asyncio.CancelledError):
                     raise result
@@ -1308,7 +1340,7 @@ class FMCSAClient:
                     dot_number,
                     type(result).__name__,
                 )
-                parts[name] = defaults[name](status="unavailable")
+                parts[name] = SUPPLEMENTAL_DEFAULTS[name](status="unavailable")
             else:
                 parts[name] = result
         return SupplementalData(**parts, fetched_at=time.time())
@@ -1342,7 +1374,7 @@ class FMCSAClient:
             supplemental=fresh.model_dump(mode="json"),
             supplemental_fetched_at=fresh.fetched_at or time.time(),
             risk_score=resp.risk.score,
-            risk_level=resp.risk.level,
+            risk_level=stored_risk_level(resp),
         )
         return fresh
 
@@ -1407,7 +1439,14 @@ class FMCSAClient:
         self,
         raw_dots: list[str],
     ) -> tuple[list[CarrierResponse], list[str]]:
-        """Fetch up to 20 carriers in order, batching cache misses into one Socrata query."""
+        """Screen up to 20 carriers in order with the full supplemental suite.
+
+        Census misses are batched into one Socrata query. Every found row, cold or
+        cached, then gets insurance, revocations, crashes, OOS orders and operating
+        authority (fresh cached enrichment is reused), and the result is written back
+        to the SQLite cache. A row whose checks did not all answer is returned with
+        ``screening_status = "incomplete"`` and never with a LOW verdict.
+        """
         if not raw_dots or len(raw_dots) > 20:
             raise FMCSAValidationError("Batch screening requires between 1 and 20 USDOT numbers.")
 
@@ -1425,15 +1464,17 @@ class FMCSAClient:
         )
         missing = [d for d in ordered_dots if d not in cached_map]
 
-        # dot -> (raw census row, cached, stale, fetched_at, enrichment)
-        entries: dict[str, tuple[dict[str, Any], bool, bool, float | None, SupplementalData | None]] = {}
+        # dot -> (raw census row, cached, stale, fetched_at, previous enrichment)
+        entries: dict[
+            str, tuple[dict[str, Any], bool, bool, float | None, SupplementalData | None]
+        ] = {}
         for dot, entry in cached_map.items():
             entries[dot] = (
                 entry.raw_record,
                 True,
                 False,
                 entry.fetched_at,
-                self._cached_supplemental_if_fresh(entry),
+                load_supplemental(entry.supplemental),
             )
         if missing:
             # All items in `missing` are strictly validated digits-only integers
@@ -1451,24 +1492,24 @@ class FMCSAClient:
                     )
                     if entry is None:
                         raise
-                    entries[dot] = (entry.raw_record, True, True, entry.fetched_at, None)
+                    entries[dot] = (
+                        entry.raw_record,
+                        True,
+                        True,
+                        entry.fetched_at,
+                        load_supplemental(entry.supplemental),
+                    )
                 rows = []
-            for row in rows:
-                resp, fetched_at = self._store_record(row)
-                entries[resp.carrier.dot_number] = (row, False, False, fetched_at, None)
+            if rows:
+                prior = self.db.get_supplemental_bulk(missing)
+                for row in rows:
+                    dot = _normalize_dot_text(row.get("dot_number"))
+                    if dot in seen and dot not in entries:
+                        entries[dot] = (row, False, False, None, load_supplemental(prior.get(dot)))
 
-        # Federal OOS orders and operating authority are checked for every row that
-        # lacks a fresh answer: a cold batch must never show an OOS carrier as Active/LOW.
-        need_status = [
-            dot
-            for dot, (_, _, _, _, supp) in entries.items()
-            if supp is None
-            or supp.out_of_service.status != "ok"
-            or supp.authority.status != "ok"
-        ]
-        oos_map, auth_map = await self.fetch_status_bulk(need_status)
-        unavailable_oos = OutOfServiceSummary(status="unavailable")
-        unavailable_auth = AuthoritySummary(status="unavailable")
+        enriched = await self._enrich_batch(
+            {dot: entry[4] for dot, entry in entries.items()}
+        )
 
         results: list[CarrierResponse] = []
         not_found: list[str] = []
@@ -1476,33 +1517,158 @@ class FMCSAClient:
             if dot not in entries:
                 not_found.append(dot)
                 continue
-            raw, cached, stale, fetched_at, supp = entries[dot]
-            if dot in need_status:
-                base = supp.model_copy(deep=True) if supp is not None else SupplementalData()
-                if base.out_of_service.status != "ok":
-                    base.out_of_service = oos_map.get(dot, unavailable_oos)
-                if base.authority.status != "ok":
-                    base.authority = auth_map.get(dot, unavailable_auth)
-                supp = base
-            results.append(
-                build_carrier_response(
-                    raw,
-                    cached=cached,
-                    stale=stale,
-                    fetched_at=fetched_at,
-                    supplemental=supp,
-                )
+            raw, cached, stale, fetched_at, _ = entries[dot]
+            supp, refreshed = enriched[dot]
+            if not cached:
+                # Cold row: cache the census record and its enrichment together.
+                resp, _ = self._store_record(raw, supplemental=supp)
+                results.append(resp)
+                continue
+            resp = build_carrier_response(
+                raw,
+                cached=True,
+                stale=stale,
+                fetched_at=fetched_at,
+                supplemental=supp,
             )
+            if refreshed:
+                self.db.update_supplemental(
+                    dot,
+                    supplemental=supp.model_dump(mode="json"),
+                    supplemental_fetched_at=supp.fetched_at or time.time(),
+                    risk_score=resp.risk.score,
+                    risk_level=stored_risk_level(resp),
+                )
+            results.append(resp)
         return results, not_found
 
-    def _cached_supplemental_if_fresh(self, entry: CachedCarrier) -> SupplementalData | None:
-        """Batch screening reuses enrichment from earlier single lookups but never fetches it."""
-        supp = load_supplemental(entry.supplemental)
-        if supp is None or supp.fetched_at is None:
-            return None
-        if time.time() - supp.fetched_at > self._ttl_seconds:
-            return None
-        return supp
+    def _datasets_to_refresh(self, supp: SupplementalData | None, now: float) -> tuple[str, ...]:
+        """Supplemental datasets a batch row must (re)fetch; () when the cache is fresh."""
+        if supp is None or supp.fetched_at is None or now - supp.fetched_at > self._ttl_seconds:
+            return SUPPLEMENTAL_NAMES
+        retry_due = now - supp.fetched_at > max(0.0, self.settings.supplemental_retry_seconds)
+        return tuple(
+            name
+            for name in SUPPLEMENTAL_NAMES
+            if getattr(supp, name).status == "not_queried"
+            or (getattr(supp, name).status == "unavailable" and retry_due)
+        )
+
+    async def _enrich_batch(
+        self,
+        previous: dict[str, SupplementalData | None],
+    ) -> dict[str, tuple[SupplementalData, bool]]:
+        """Run the supplemental suite for every batch row; returns (data, refreshed).
+
+        * OOS orders + operating authority: two IN-list queries for the whole batch,
+          with a per-USDOT retry for any row the bulk answer did not cover.
+        * Insurance, revocations, crashes: per-USDOT queries, at most
+          ``batch_supplemental_concurrency`` carriers at a time.
+        * Each dataset has its own timeout, and the whole enrichment is bounded by
+          ``batch_supplemental_deadline_seconds``. Anything that did not answer is
+          ``unavailable``, which withholds LOW for that row.
+        """
+        if not previous:
+            return {}
+        if not self.settings.supplemental_enabled:
+            return {dot: (supp or SupplementalData(), False) for dot, supp in previous.items()}
+
+        now = time.time()
+        plan = {dot: self._datasets_to_refresh(supp, now) for dot, supp in previous.items()}
+        status_dots = [dot for dot, names in plan.items() if BULK_STATUS_NAMES & set(names)]
+        bulk_task: asyncio.Task[
+            tuple[dict[str, OutOfServiceSummary], dict[str, AuthoritySummary]]
+        ] = asyncio.create_task(self.fetch_status_bulk(status_dots))
+        semaphore = asyncio.Semaphore(max(1, self.settings.batch_supplemental_concurrency))
+
+        async def enrich_one(dot: str, names: tuple[str, ...]) -> SupplementalData:
+            per_dot = tuple(n for n in names if n not in BULK_STATUS_NAMES)
+            async with semaphore:
+                part = await self.fetch_supplemental(dot, datasets=per_dot)
+            wanted_status = [n for n in names if n in BULK_STATUS_NAMES]
+            if wanted_status:
+                try:
+                    oos_map, auth_map = await asyncio.shield(bulk_task)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - bulk failure falls back per USDOT
+                    oos_map, auth_map = {}, {}
+                retry: list[str] = []
+                if "out_of_service" in wanted_status:
+                    if dot in oos_map:
+                        part.out_of_service = oos_map[dot]
+                    else:
+                        retry.append("out_of_service")
+                if "authority" in wanted_status:
+                    if dot in auth_map:
+                        part.authority = auth_map[dot]
+                    else:
+                        retry.append("authority")
+                if retry:
+                    async with semaphore:
+                        extra = await self.fetch_supplemental(dot, datasets=tuple(retry))
+                    for name in retry:
+                        setattr(part, name, getattr(extra, name))
+            return part
+
+        tasks = {
+            dot: asyncio.create_task(enrich_one(dot, names))
+            for dot, names in plan.items()
+            if names
+        }
+        if tasks:
+            _, pending = await asyncio.wait(
+                tasks.values(),
+                timeout=max(1.0, self.settings.batch_supplemental_deadline_seconds),
+            )
+            if pending:
+                logger.warning(
+                    "Batch supplemental deadline hit: %s of %s carriers incomplete",
+                    len(pending),
+                    len(tasks),
+                )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        if not bulk_task.done():
+            bulk_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await bulk_task
+
+        finished_at = time.time()
+        out: dict[str, tuple[SupplementalData, bool]] = {}
+        for dot, prev in previous.items():
+            names = plan[dot]
+            if not names:
+                out[dot] = (prev or SupplementalData(), False)
+                continue
+            task = tasks[dot]
+            fresh: SupplementalData | None = None
+            if task.done() and not task.cancelled() and task.exception() is None:
+                fresh = task.result()
+            base = prev.model_copy(deep=True) if prev is not None else SupplementalData()
+            kept_old = False
+            for name in names:
+                part = (
+                    getattr(fresh, name)
+                    if fresh is not None
+                    else SUPPLEMENTAL_DEFAULTS[name](status="unavailable")
+                )
+                if part.status == "not_queried":
+                    part = SUPPLEMENTAL_DEFAULTS[name](status="unavailable")
+                old = getattr(prev, name) if prev is not None else None
+                # A failed refresh never discards a still-cached "ok" answer.
+                if part.status != "ok" and old is not None and old.status == "ok":
+                    kept_old = True
+                    continue
+                setattr(base, name, part)
+            full_refresh = len(names) == len(SUPPLEMENTAL_NAMES)
+            # A partial refresh, or one that had to keep an older answer, keeps the
+            # older timestamp so cached datasets still expire on their own schedule.
+            if base.fetched_at is None or (full_refresh and not kept_old):
+                base.fetched_at = finished_at
+            out[dot] = (base, True)
+        return out
 
     async def search_carriers(
         self,

@@ -15,7 +15,7 @@ Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census
   - `GET /api/v1/health` — Database and Socrata configuration health (never exposes secrets)
   - `GET /api/v1/carrier/{dot_number}` — Single carrier profile + risk breakdown, enriched in parallel with FMCSA insurance filings (`c5y8-a4uz`), authority suspension orders (`wb4f-neki`), 24-month crash history (`aayw-vxb3`), federal out-of-service orders (`p2mt-9ige`) and operating-authority status (`inys-ebih`). `operating_status` gives one broker-facing status that is never "Active" while an out-of-service order is in effect. Per-dataset status is in `datasets`; a failing dataset is reported `unavailable`, never fails the lookup and never adds risk points. Schemas and rule calibration: [`docs/SOCRATA_SCHEMAS.md`](docs/SOCRATA_SCHEMAS.md)
   - `GET /api/v1/search?q=...&state=...&limit=20` — Hardened carrier search
-  - `POST /api/v1/batch` — Up to 20 USDOT numbers per request; every row is checked for out-of-service orders and operating authority (two bulk queries), even when its insurance/crash enrichment is not cached
+  - `POST /api/v1/batch` — Up to 20 USDOT numbers per request. Every row, cold or cached, runs the full supplemental suite like a single lookup: OOS orders and operating authority in two bulk queries (per-USDOT fallback if a bulk query fails), plus insurance, suspensions and crashes per USDOT, at most `BATCH_SUPPLEMENTAL_CONCURRENCY` (default 5) carriers at a time, each dataset bounded by `SUPPLEMENTAL_TIMEOUT_SECONDS` and the whole batch by `BATCH_SUPPLEMENTAL_DEADLINE_SECONDS` (default 20). Results are written through to the SQLite cache, so repeat lookups make no Socrata calls. Each row carries `screening_status` (`complete` / `incomplete`), `checks_status` (`checked` / `not_checked` per dataset) and `missing_checks`; the response totals `screening_complete` / `screening_incomplete`
   - `POST /api/v1/leads` — Rate-limited Pro API & Watchlist lead capture (supports optional `PRO_CHECKOUT_URL`)
 - **SEO & AI Discovery**: `/robots.txt`, dynamic `/sitemap.xml` (populated from cached/viewed carriers), and `/llms.txt`.
 - **Programmatic SEO**: `/carriers` state directory and `/carriers/{ST}` hubs (active carriers, largest fleets first, 50 per page), a sharded `/sitemap-index.xml` → `/sitemaps/core.xml` + `/sitemaps/carriers-{n}.xml` (5,000 URLs per shard, ordered by USDOT), and IndexNow support (`/{INDEXNOW_KEY}.txt`).
@@ -46,6 +46,8 @@ Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census
 Insurance, suspension and crash rules are listed in [`docs/SOCRATA_SCHEMAS.md`](docs/SOCRATA_SCHEMAS.md) and `/llms.txt`. A dataset that does not answer adds no points and is reported `unavailable`; for out-of-service orders the status then reads "USDOT Active · OOS not checked", never "Active".
 
 Scores are clamped to `0–100`: `LOW` (0–24), `MODERATE` (25–44), `HIGH` (45–69), `CRITICAL` (70–100).
+
+**Incomplete screening never reads LOW.** If any supplemental dataset failed, timed out or was not queried, `risk.complete` is `false` and `risk.missing_checks` lists it. A score that would be `LOW` is reported as `risk.level = "INCOMPLETE"` (the score's own tier stays in `risk.score_level`). `MODERATE` / `HIGH` / `CRITICAL` are kept as floors, so a confirmed finding such as a live OOS order or cancelled insurance still surfaces while another dataset is down.
 
 ## Local Development
 

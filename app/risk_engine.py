@@ -871,4 +871,52 @@ def evaluate_carrier_risk(
         summary=summary,
         factors=factors,
         disclaimer=RISK_DISCLAIMER,
+        score_level=level,
     )
+
+
+CHECK_LABELS: dict[str, str] = {
+    "insurance": "insurance filings",
+    "revocations": "suspensions / revocations",
+    "crashes": "crashes",
+    "out_of_service": "out-of-service orders",
+    "authority": "operating authority",
+}
+INCOMPLETE_LEVEL = "INCOMPLETE"
+
+
+def apply_screening_completeness(
+    risk: RiskAssessment,
+    statuses: dict[str, str],
+) -> RiskAssessment:
+    """Withhold a LOW verdict unless every supplemental check answered.
+
+    ``statuses`` maps each supplemental dataset to its fetch status. Anything other
+    than "ok" (timed out, unavailable, never queried) is a missing check. A LOW score
+    built without it becomes INCOMPLETE; MODERATE / HIGH / CRITICAL stay, because a
+    confirmed finding (an active OOS order, cancelled insurance) must still surface
+    and missing data can only add findings, never remove them.
+    """
+    missing = [name for name, status in statuses.items() if status != "ok"]
+    score_level = risk.score_level or _score_to_level(risk.score)
+    if not missing:
+        return risk.model_copy(
+            update={"complete": True, "missing_checks": [], "score_level": score_level}
+        )
+    labels = ", ".join(CHECK_LABELS.get(name, name) for name in missing)
+    update: dict[str, Any] = {
+        "complete": False,
+        "missing_checks": missing,
+        "score_level": score_level,
+    }
+    if risk.level == "LOW":
+        update["level"] = INCOMPLETE_LEVEL
+        update["summary"] = (
+            f"Screening incomplete: {labels} could not be checked, so no LOW verdict is "
+            "given. Re-run the check or verify these records with FMCSA before tendering."
+        )
+    else:
+        update["summary"] = (
+            f"{risk.summary} Not checked: {labels}; this tier is a floor and could rise."
+        )
+    return risk.model_copy(update=update)

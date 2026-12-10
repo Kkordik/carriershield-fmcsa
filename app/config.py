@@ -127,6 +127,10 @@ class Settings:
     supplemental_timeout_seconds: float = 6.0
     # How soon a dataset that was unavailable on the last lookup is retried.
     supplemental_retry_seconds: float = 300.0
+    # Batch screening: carriers enriched at once, and the wall-clock budget for the
+    # whole batch's supplemental checks. Rows that miss it are marked incomplete.
+    batch_supplemental_concurrency: int = 5
+    batch_supplemental_deadline_seconds: float = 20.0
     # pSEO: carrier URLs per /sitemaps/carriers-{page}.xml shard.
     sitemap_shard_size: int = DEFAULT_SITEMAP_SHARD_SIZE
     # IndexNow ownership key served at /{key}.txt ('' disables the route).
@@ -168,6 +172,12 @@ class Settings:
             supplemental_enabled=_env_bool("SUPPLEMENTAL_ENABLED", True),
             supplemental_timeout_seconds=_env_float("SUPPLEMENTAL_TIMEOUT_SECONDS", 6.0),
             supplemental_retry_seconds=_env_float("SUPPLEMENTAL_RETRY_SECONDS", 300.0),
+            batch_supplemental_concurrency=max(
+                1, min(20, _env_int("BATCH_SUPPLEMENTAL_CONCURRENCY", 5))
+            ),
+            batch_supplemental_deadline_seconds=max(
+                1.0, _env_float("BATCH_SUPPLEMENTAL_DEADLINE_SECONDS", 20.0)
+            ),
             sitemap_shard_size=max(
                 1,
                 min(
