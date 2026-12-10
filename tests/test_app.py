@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import date
 from pathlib import Path
@@ -578,6 +579,26 @@ class TestSSRAndSecurity:
             assert resp.headers["X-Frame-Options"] == "DENY"
             assert resp.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
             assert "script-src 'self'" in resp.headers["Content-Security-Policy"]
+
+    def test_public_beta_banner_renders_on_home_and_carrier_pages(self) -> None:
+        client, _ = _build_test_client()
+        with client:
+            for path in ("/", "/carrier/264184"):
+                resp = client.get(path)
+                assert resp.status_code == 200
+                html = resp.text
+                assert '<aside class="beta-banner" aria-label="Public Beta notice">' in html
+                assert "Public Beta" in html
+                assert "actively hardening out-of-service &amp; batch checks" in html
+                assert (
+                    "Verify FMCSA insurance, authority, and safety status independently before dispatching."
+                    in html
+                )
+                # Strict CSP: no inline style attributes, no inline scripts.
+                assert re.search(r"\sstyle\s*=", html) is None
+                for tag in re.findall(r"<script\b[^>]*>", html):
+                    assert "src=" in tag or 'type="application/ld+json"' in tag
+                assert re.search(r'/static/styles\.css\?v=[0-9a-f]{8,}', html)
 
     def test_carrier_pseo_page_seo_tags_jsonld_and_dynamic_sitemap(self) -> None:
         client, _ = _build_test_client()
