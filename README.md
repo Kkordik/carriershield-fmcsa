@@ -1,5 +1,7 @@
 # CarrierShield by VelaGrid
 
+> **Public Beta:** Verify critical outputs independently while active hardening is underway.
+
 Instant U.S. DOT / FMCSA motor carrier verification, deterministic **Double-Brokering & Compliance Risk Scoring (0–100)**, batch USDOT screening with CSV export, programmatic SEO carrier pages, and a FastAPI REST API.
 
 Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census, BIPD insurance filings, authority suspension orders, and 24-month crash records) — delivering auditable, zero-hallucination carrier verdicts through a zero-maintenance hosted web UI, REST API, batch screener, and MCP server.
