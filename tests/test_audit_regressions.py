@@ -300,7 +300,7 @@ def test_static_asset_cache_busting_and_cache_control() -> None:
         assert bare.status_code == 200
         assert bare.headers["Cache-Control"] == "public, max-age=300"
 
-        font = client.get("/static/fonts/ibm-plex-sans-latin-400-normal.woff2")
+        font = client.get("/static/fonts/archivo-latin-wdth-wght.woff2")
         assert font.status_code == 200
         assert "immutable" in font.headers["Cache-Control"]
 

@@ -10,7 +10,7 @@ import logging
 import posixpath
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
@@ -27,6 +27,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app import __version__
 from app.config import Settings, get_settings
 from app.db import Database, TokenBucketRateLimiter, hash_ip
+from app.field_study import DEFAULT_PRESET, presets_for, tiers_attr, void_codes_attr
+from app.field_study import RULES as FIELD_RULES
 from app.fmcsa import (
     DOT_RE,
     FMCSAClient,
@@ -540,7 +542,12 @@ def create_app(
     # =========================================================================
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    async def page_home(request: Request) -> HTMLResponse:
+    async def page_home(
+        request: Request,
+        preset: str = Query(default=DEFAULT_PRESET, max_length=12),
+    ) -> HTMLResponse:
+        presets = presets_for(date.today())
+        active = presets.get(preset) or presets[DEFAULT_PRESET]
         return templates.TemplateResponse(
             request=request,
             name="index.html",
@@ -550,6 +557,11 @@ def create_app(
                 "pro_checkout_url": cfg.pro_checkout_url,
                 "us_states": US_STATES,
                 "disclaimer": RISK_DISCLAIMER,
+                "presets": presets,
+                "active_preset": active,
+                "rules": FIELD_RULES,
+                "void_codes": void_codes_attr(),
+                "tiers": tiers_attr(),
             },
         )
 
@@ -651,6 +663,8 @@ def create_app(
                 "insurance": result.insurance,
                 "revocations": result.revocations,
                 "crashes": result.crashes,
+                "void_codes": void_codes_attr(),
+                "tiers": tiers_attr(),
                 "jsonld_org": jsonld_org,
                 "state_hub": (
                     (hub_code, STATE_NAMES[hub_code])

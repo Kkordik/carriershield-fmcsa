@@ -587,13 +587,13 @@ class TestSSRAndSecurity:
                 resp = client.get(path)
                 assert resp.status_code == 200
                 html = resp.text
-                assert '<aside class="beta-banner" aria-label="Public Beta notice">' in html
-                assert "Public Beta" in html
-                assert "actively hardening out-of-service &amp; batch checks" in html
+                assert '<div class="beta-banner" role="status" aria-label="Public Beta notice">' in html
+                banner = html.split('class="beta-banner"', 1)[1].split("</div>", 1)[0]
+                text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", banner)).replace("&amp;", "&")
                 assert (
+                    "Public Beta — CarrierShield is actively hardening out-of-service & batch checks. "
                     "Verify FMCSA insurance, authority, and safety status independently before dispatching."
-                    in html
-                )
+                ) in text
                 # Strict CSP: no inline style attributes, no inline scripts.
                 assert re.search(r"\sstyle\s*=", html) is None
                 for tag in re.findall(r"<script\b[^>]*>", html):

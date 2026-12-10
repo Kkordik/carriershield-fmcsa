@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}CarrierShield by VelaGrid — Instant FMCSA &amp; Double-Brokering Risk Check{% endblock %}</title>
   <meta name="description" content="{% block description %}Verify any U.S. motor carrier by USDOT number in seconds. Transparent FMCSA compliance &amp; double-brokering risk scoring, batch screening, and REST API by VelaGrid.{% endblock %}">
-  <meta name="theme-color" content="#FFFFFF">
+  <meta name="theme-color" content="#0C0C0B">
+  <meta name="color-scheme" content="dark">
   {% if canonical_url %}<link rel="canonical" href="{{ canonical_url }}">{% endif %}
   {% if noindex %}<meta name="robots" content="noindex,follow">{% endif %}
   <meta property="og:site_name" content="CarrierShield by VelaGrid">
@@ -14,70 +15,53 @@
   <meta property="og:description" content="{% block og_description %}Instant FMCSA carrier compliance verification, deterministic double-brokering risk scoring, batch screening, and REST API.{% endblock %}">
   {% if canonical_url %}<meta property="og:url" content="{{ canonical_url }}">{% endif %}
   <link rel="icon" href="{{ static_url('favicon.svg') }}" type="image/svg+xml">
-  <link rel="preload" href="/static/fonts/plus-jakarta-sans-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="/static/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="/static/fonts/ibm-plex-mono-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/archivo-latin-wdth-wght.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/inter-tight-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/jetbrains-mono-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ static_url('styles.css') }}">
   {% block head_extra %}{% endblock %}
 </head>
-<body>
+<body class="{% block body_class %}page{% endblock %}">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
-    <div class="container header-row">
-      <a href="/" class="brand" aria-label="CarrierShield home">
-        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-          <rect width="32" height="32" rx="8" class="brand-mark-bg"/>
-          <path d="M16 6.5l8 3v6.2c0 4.9-3.3 8.6-8 10.3-4.7-1.7-8-5.4-8-10.3V9.5l8-3z" class="brand-mark-shield"/>
-          <path d="M12.4 16.2l2.6 2.6 4.8-5" class="brand-mark-tick"/>
-        </svg>
-        <span class="brand-name">CarrierShield<span class="brand-sub">by VelaGrid</span></span>
-      </a>
+    <div class="beta-banner" role="status" aria-label="Public Beta notice">
+      <p class="beta-banner-text"><strong class="beta-banner-tag">Public Beta</strong> — CarrierShield is actively hardening out-of-service &amp; batch checks. <span class="beta-banner-ask">Verify FMCSA insurance, authority, and safety status independently before dispatching.</span></p>
+    </div>
+    <div class="nav-row">
+      <a href="/" class="brand" aria-label="CarrierShield by VelaGrid, home">CARRIERSHIELD<span class="brand-sub">by VelaGrid</span></a>
       <nav class="nav-links" aria-label="Main navigation">
         <a href="/">Lookup</a>
         <a href="/carriers">Carriers</a>
-        <a href="/batch">Batch Screener</a>
-        <a href="/docs">API Docs</a>
+        <a href="/batch">Batch</a>
+        <a href="/docs">API</a>
       </nav>
-      <a href="/#pro-access" class="btn btn-primary btn-sm header-cta">Pro · $49/mo</a>
+      <a href="/#pro-access" class="btn btn-solid btn-nav">Request Pro</a>
     </div>
   </header>
-
-  <aside class="beta-banner" aria-label="Public Beta notice">
-    <div class="container beta-banner-row">
-      <span class="beta-banner-tag">Public Beta</span>
-      <p class="beta-banner-text"><span class="beta-banner-dash" aria-hidden="true">— </span>CarrierShield is actively hardening out-of-service &amp; batch checks. <strong>Verify FMCSA insurance, authority, and safety status independently before dispatching.</strong></p>
-    </div>
-  </aside>
 
   <main id="main">
     {% block content %}{% endblock %}
   </main>
 
   <footer class="site-footer">
-    <div class="container footer-row">
-      <a href="/" class="brand brand-footer" aria-label="CarrierShield home">
-        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-          <rect width="32" height="32" rx="8" class="brand-mark-bg"/>
-          <path d="M16 6.5l8 3v6.2c0 4.9-3.3 8.6-8 10.3-4.7-1.7-8-5.4-8-10.3V9.5l8-3z" class="brand-mark-shield"/>
-          <path d="M12.4 16.2l2.6 2.6 4.8-5" class="brand-mark-tick"/>
-        </svg>
-        <span class="brand-name">CarrierShield<span class="brand-sub">by VelaGrid Labs</span></span>
-      </a>
-      <nav class="footer-links" aria-label="Footer">
-        <a href="/carriers">By state</a>
-        <a href="/batch">Batch</a>
-        <a href="/docs">API</a>
-        <a href="/privacy">Privacy</a>
-        <a href="/terms">Terms</a>
-        <a href="/sitemap-index.xml">Sitemap</a>
-        <a href="/llms.txt">llms.txt</a>
-      </nav>
-    </div>
-    <div class="container footer-note">
-      Public FMCSA census data <span class="mono">az4n-8mr2</span>. Informational aid, not legal advice.
-    </div>
+    <a class="vgl" href="https://velagridlabs.com" rel="noopener">
+      <svg class="vgl-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path class="vgl-l" d="M21 12 L30.8 29.86 L30.8 50.81 Q22.78 29.96 9.5 12 Z"/><path class="vgl-r" d="M43 12 L33.2 29.86 L33.2 50.81 Q41.22 29.96 54.5 12 Z"/></svg>
+      <span class="vgl-name">VELAGRID LABS</span>
+    </a>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="/carriers">By state</a>
+      <a href="/batch">Batch</a>
+      <a href="/docs">REST /api/v1</a>
+      <a href="https://github.com/velagridlabs/carriershield-mcp" rel="noopener">MCP server</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/terms">Terms</a>
+      <a href="/sitemap-index.xml">Sitemap</a>
+      <a href="/llms.txt">llms.txt</a>
+    </nav>
+    <p class="footer-note">CarrierShield is built by VelaGrid Labs on public FMCSA registries <span class="mono">az4n-8mr2 · c5y8-a4uz · wb4f-neki · aayw-vxb3</span>. Automated verification aid — not legal advice or insurance verification.</p>
   </footer>
 
   <script src="{{ static_url('app.js') }}" defer></script>
+  {% block scripts %}{% endblock %}
 </body>
 </html>

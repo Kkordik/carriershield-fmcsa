@@ -1,0 +1,24 @@
+{# Field Study instrument macros. The list is server-rendered (works without JS);
+   field.js reads data-code / data-pts / data-sev to place the magnets. #}
+
+{% macro pts_text(points) -%}
+{% if points > 0 %}+{{ points }}{% elif points < 0 %}−{{ -points }}{% else %}0 · logged{% endif %}
+{%- endmacro %}
+
+{% macro fx_item(f) -%}
+<li class="fx sev-{{ f.severity }}" data-code="{{ f.code }}" data-pts="{{ f.points }}" data-sev="{{ f.severity }}">
+  {% if f.points != 0 %}
+  <button type="button" class="fx-btn" aria-pressed="false" title="Lift {{ f.code }} for a what-if rescore"><i aria-hidden="true"></i><span>{{ f.code }}</span><em>{{ pts_text(f.points) }}</em></button>
+  {% else %}
+  <span class="fx-btn fx-static" title="Logged at 0 points, not scored"><i aria-hidden="true"></i><span>{{ f.code }}</span><em>{{ pts_text(f.points) }}</em></span>
+  {% endif %}
+</li>
+{%- endmacro %}
+
+{% macro readout(score, level) -%}
+<div class="fs-score" aria-live="polite">
+  <b data-field-score>{{ score }}</b>
+  <div><span class="fs-lvl" data-field-level data-l="{{ level }}">{{ level }}</span><span class="mono" data-field-of>of 100</span></div>
+</div>
+<p class="fs-whatif mono" data-field-whatif hidden></p>
+{%- endmacro %}

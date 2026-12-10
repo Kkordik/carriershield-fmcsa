@@ -1,358 +1,154 @@
 {% extends "base.html" %}
+{% import "_field.html" as field %}
 
 {% block title %}CarrierShield by VelaGrid — USDOT / FMCSA Carrier Check &amp; Double-Brokering Risk Score{% endblock %}
-{% block description %}Check any U.S. trucking carrier by USDOT number or company name against live FMCSA census records. Rule-by-rule double-brokering risk score, batch CSV screener and REST API at $49/mo.{% endblock %}
-
-{% macro gauge_svg(score) -%}
-<svg class="gauge-svg" viewBox="0 0 200 110" aria-hidden="true" focusable="false">
-  <path class="gauge-track" d="M20 100a80 80 0 0 1 160 0" pathLength="100"/>
-  <path class="gauge-arc" data-gauge-arc d="M20 100a80 80 0 0 1 160 0" pathLength="100" stroke-dasharray="100 101" stroke-dashoffset="{{ 100 - score }}"/>
-  <path class="gauge-tick" d="M35.7 35.7L31.4 31.4M85.8 10.1L84.8 4.2M153.5 26.4L157 21.5"/>
-</svg>
-{%- endmacro %}
-
-{% macro rule_bar(code, pts) -%}
-<li class="rb {{ 'rb-neg' if pts < 0 else 'rb-pos' }}">
-  <span class="rb-code">{{ code }}</span>
-  <span class="rb-pts">{{ ('+' ~ pts) if pts > 0 else ('−' ~ (-pts)) }}</span>
-  <span class="rb-track"><span class="rb-fill" data-w="{{ pts | abs }}"></span></span>
-</li>
-{%- endmacro %}
-
-{% macro scenario_shell() -%}
-<div class="sb-head">
-  <span class="sb-flag sb-flag-synthetic">Synthetic example · Not a real carrier</span>
-  <div class="sb-name">Demo Freight Risk Specimen</div>
-  <div class="sb-meta">USDOT 0000000 · Active · 41d · 0 trucks</div>
-</div>
-<ul class="sb-rules" aria-label="Rules that fired">
-  {{ rule_bar("ZERO_POWER_UNITS", 25) }}
-  {{ rule_bar("NEW_AUTHORITY_90D", 25) }}
-  {{ rule_bar("MISSING_MCS150", 12) }}
-  {{ rule_bar("ADDRESS_OR_PHONE_GAP", 10) }}
-  {{ rule_bar("FREE_WEBMAIL_DOMAIN", 8) }}
-  <li class="rb-total"><span>Score</span><span class="mono">= 80</span></li>
-</ul>
-<div class="sb-action sb-action-critical"><span class="sb-action-dot" aria-hidden="true"></span><span>Hold load — verify COI &amp; FMCSA phone directly.</span></div>
-{%- endmacro %}
-
-{% macro scenario_schneider() -%}
-<div class="sb-head">
-  <span class="sb-flag sb-flag-verified">USDOT 264184 · Verified record</span>
-  <div class="sb-name">Schneider National Carriers</div>
-  <div class="sb-meta">9,866 power units · 41y active</div>
-</div>
-<ul class="sb-rules" aria-label="Rules that fired">
-  {{ rule_bar("ESTABLISHED_AUTHORITY", -8) }}
-  {{ rule_bar("LARGE_STABLE_FLEET", -6) }}
-  <li class="rb-total"><span>Score</span><span class="mono">−14 → 0 (floor)</span></li>
-</ul>
-<div class="sb-action sb-action-low"><span class="sb-action-dot" aria-hidden="true"></span><span>Standard checks apply.</span><a href="/carrier/264184" class="sb-link">Open full dossier →</a></div>
-{%- endmacro %}
-
-{% macro scenario_oos() -%}
-<div class="sb-head">
-  <span class="sb-flag sb-flag-synthetic">Synthetic example · Not a real carrier</span>
-  <div class="sb-name">Demo Inactive Authority Specimen</div>
-  <div class="sb-meta">USDOT 0000001 · Out of service · Unsatisfactory</div>
-</div>
-<ul class="sb-rules" aria-label="Rules that fired">
-  {{ rule_bar("INACTIVE_STATUS", 45) }}
-  {{ rule_bar("UNSATISFACTORY_SAFETY_RATING", 45) }}
-  <li class="rb-total"><span>Score</span><span class="mono">= 90</span></li>
-</ul>
-<div class="sb-action sb-action-critical"><span class="sb-action-dot" aria-hidden="true"></span><span>Do not tender — operating authority inactive.</span></div>
-{%- endmacro %}
+{% block description %}Check any U.S. trucking carrier by USDOT number or company name against FMCSA census, insurance, authority and crash records. Rule-by-rule double-brokering risk score, batch CSV screener and REST API.{% endblock %}
+{% block body_class %}page page-home{% endblock %}
 
 {% block content %}
-<section class="hero">
-  <div class="container hero-grid">
-    <div class="hero-copy">
-      <span class="live-pill"><span class="pulse-dot" aria-hidden="true"></span>Live FMCSA census · <span class="mono">az4n-8mr2</span></span>
-      <h1>Catch fake carriers before tendering freight.</h1>
-      <p class="hero-lead">Instant USDOT check and deterministic <span class="nowrap">0–100</span> double-brokering risk score.</p>
+{% set active = active_preset %}
+<section class="fs-hero" id="field" aria-labelledby="hero-title" data-field data-field-mode="preset" data-void-codes="{{ void_codes }}" data-tiers="{{ tiers }}">
+  <canvas class="fs-cv" data-field-canvas role="img" aria-label="Iron-filing field: each triggered FMCSA rule acts as a magnet weighted by its real points"></canvas>
+  <div class="fs-copy">
+    <p class="fs-eye mono"><i aria-hidden="true"></i>4,541,497 FMCSA records · 4 registries</p>
+    <h1 id="hero-title">See the <em>forces</em> behind every carrier.</h1>
+  </div>
+  <div class="fs-low">
+    <p class="fs-sub">Every federal rule pulls with its real point weight. Instant, deterministic, auditable.</p>
+    <form class="fs-form" action="/search" method="get" role="search" aria-label="Look up a carrier" data-field-lookup>
+      <label class="visually-hidden" for="hero-q">USDOT number or company name</label>
+      <input id="hero-q" name="q" type="text" data-search-input required minlength="2" maxlength="80" autocomplete="off" placeholder="USDOT or company name" aria-keyshortcuts="/">
+      <button class="btn btn-solid" type="submit">Measure</button>
+    </form>
+    <p class="fs-try mono">Real records: <a href="/carrier/264184">264184</a> <a href="/carrier/80806">80806</a> <a href="/carrier/239039">239039</a></p>
+  </div>
 
-      <form action="/search" method="get" class="search-bar" role="search" aria-label="Search FMCSA carriers">
-        <label class="search-field">
-          <svg class="icon search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
-          <input type="text" name="q" class="search-input" data-search-input placeholder="USDOT number or carrier name" required minlength="2" maxlength="80" autocomplete="off" aria-label="USDOT number or carrier name" aria-keyshortcuts="/">
-          <kbd class="kbd" aria-hidden="true">/</kbd>
-        </label>
-        <select name="state" class="search-state" aria-label="Optional state filter">
-          <option value="">All states</option>
-          {% for st in us_states %}
-          <option value="{{ st }}">{{ st }}</option>
+  <aside class="fs-inst" aria-label="Score instrument">
+    <div class="fs-pre" role="group" aria-label="Synthetic examples">
+      {% for p in presets.values() %}
+      <a class="fs-pre-btn" href="/?preset={{ p.key }}#field" role="button" data-preset="{{ p.key }}" aria-pressed="{{ 'true' if p.key == active.key else 'false' }}">{{ p.label }}</a>
+      {% endfor %}
+    </div>
+    <div class="fs-id mono"><span data-field-dot>USDOT {{ active.dot_number }}</span><b class="fs-badge" data-field-badge>SYNTHETIC EXAMPLE</b></div>
+    {{ field.readout(active.risk.score, active.risk.level) }}
+    <p class="fs-live" data-field-live hidden><span data-field-live-name></span> <a data-field-live-link href="/">Open full report →</a></p>
+    <ul class="fs-fx" data-field-fx aria-label="Rules that fired">
+      {% for f in active.risk.factors %}{{ field.fx_item(f) }}{% endfor %}
+    </ul>
+    <div class="fs-tip mono"><span data-field-tip>Click a magnet to lift its rule</span><button type="button" class="fs-reset" data-field-reset>Reset</button></div>
+  </aside>
+
+  {% for p in presets.values() %}
+  <template data-field-preset-tpl="{{ p.key }}" data-dot="{{ p.dot_number }}" data-score="{{ p.risk.score }}" data-level="{{ p.risk.level }}">
+    {% for f in p.risk.factors %}{{ field.fx_item(f) }}{% endfor %}
+  </template>
+  {% endfor %}
+</section>
+
+<section class="fs-sec" id="registries">
+  <div class="fs-sh"><h2>Four registries.<br>One field.</h2><p>Cross-checked on every lookup. Every weight is public.</p></div>
+  <div class="fs-reg">
+    <div class="fs-row"><span class="mono">az4n-8mr2</span><b>Census</b><span class="mono fs-row-desc">status · authority age · fleet · MCS-150</span><em>{{ rules | selectattr(0, "equalto", "Census") | list | length }} rules</em></div>
+    <div class="fs-row"><span class="mono">c5y8-a4uz</span><b>Insurance</b><span class="mono fs-row-desc">BIPD limits · BMC-35 cancellations</span><em>{{ rules | selectattr(0, "equalto", "Insurance") | list | length }} rules</em></div>
+    <div class="fs-row"><span class="mono">wb4f-neki</span><b>Authority orders</b><span class="mono fs-row-desc">involuntary &amp; voluntary suspensions</span><em>{{ rules | selectattr(0, "equalto", "Orders") | list | length }} rules</em></div>
+    <div class="fs-row"><span class="mono">aayw-vxb3</span><b>Crashes · 24 mo</b><span class="mono fs-row-desc">fatal &amp; per-100-unit rates</span><em>{{ rules | selectattr(0, "equalto", "Crashes") | list | length }} rules</em></div>
+  </div>
+  <details class="fs-rules" id="rules">
+    <summary>All {{ rules | length }} rules and weights</summary>
+    <div class="table-wrap">
+      <table class="rules-table">
+        <caption class="visually-hidden">Every CarrierShield scoring rule and its points</caption>
+        <tbody>
+          {% for group, code, desc, pts in rules %}
+          <tr><td class="mono">{{ group }}</td><td><b class="mono">{{ code }}</b><br>{{ desc }}</td><td class="mono num pts-{{ 'pos' if pts > 0 else ('neg' if pts < 0 else 'zero') }}">{% if pts > 0 %}+{{ pts }}{% elif pts < 0 %}−{{ -pts }}{% else %}0{% endif %}</td></tr>
           {% endfor %}
-        </select>
-        <button type="submit" class="btn btn-primary search-btn">Screen</button>
-      </form>
-
-      <ul class="quick-chips" aria-label="Try a live carrier record">
-        <li class="quick-label">Try</li>
-        <li><a class="chip" href="/carrier/264184"><span class="mono">264184</span>Schneider</a></li>
-        <li><a class="chip" href="/carrier/239039"><span class="mono">239039</span>FedEx</a></li>
-        <li><a class="chip" href="/carrier/80806"><span class="mono">80806</span>J.B. Hunt</a></li>
-      </ul>
-
-      <ul class="trust-ticks">
-        <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Free lookup</li>
-        <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>No login</li>
-        <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Direct DOT data</li>
-      </ul>
+          <tr><td class="mono">Tiers</td><td>Clamped 0–100 · LOW 0–24 · MODERATE 25–44 · HIGH 45–69 · CRITICAL 70–100. Insurance cancellation, sub-minimum BIPD and an active suspension void all credits.</td><td></td></tr>
+        </tbody>
+      </table>
     </div>
+  </details>
+</section>
 
-    <div class="sandbox" data-sandbox>
-      <div class="sandbox-bar">
-        <div class="sandbox-tabs" role="tablist" aria-label="Example carrier risk reports">
-          <button type="button" class="sb-tab is-active" role="tab" id="sb-tab-shell" aria-selected="true" aria-controls="sb-panel" data-scenario="shell" data-score="80" data-tier="critical"><span class="sb-tab-dot tier-critical" aria-hidden="true"></span>Shell Alert · <span class="mono">80</span></button>
-          <button type="button" class="sb-tab" role="tab" id="sb-tab-schneider" aria-selected="false" aria-controls="sb-panel" tabindex="-1" data-scenario="schneider" data-score="0" data-tier="low"><span class="sb-tab-dot tier-low" aria-hidden="true"></span>Schneider · <span class="mono">0</span></button>
-          <button type="button" class="sb-tab" role="tab" id="sb-tab-oos" aria-selected="false" aria-controls="sb-panel" tabindex="-1" data-scenario="oos" data-score="90" data-tier="critical"><span class="sb-tab-dot tier-critical" aria-hidden="true"></span>Out of Service · <span class="mono">90</span></button>
-        </div>
-      </div>
+<div class="fs-nums">
+  <div><b>4,541,497</b><span>USDOT records searchable</span></div>
+  <div><b>18.27%</b><span>active for-hire dockets with 0 power units</span></div>
+  <div><b>66.74%</b><span>registered emails on consumer webmail</span></div>
+  <div><b>~150<small> ms</small></b><span>cached REST response</span></div>
+  <p class="fs-src mono">Dec 2026 FMCSA census audit · reproducible SoQL</p>
+</div>
 
-      <div class="sandbox-panel" id="sb-panel" role="tabpanel" aria-labelledby="sb-tab-shell" data-sb-panel>
-        <div class="gauge gauge-critical" data-gauge data-score="80">
-          {{ gauge_svg(80) }}
-          <div class="gauge-readout"><span class="gauge-num" data-gauge-num>80</span><span class="gauge-max">/100</span></div>
-          <span class="badge badge-critical" data-gauge-badge>Critical risk</span>
-        </div>
-        <div class="sb-swap" data-sb-swap aria-live="polite">
-          {{ scenario_shell() }}
-        </div>
-      </div>
-
-      <template data-sb-tpl="shell">{{ scenario_shell() }}</template>
-      <template data-sb-tpl="schneider">{{ scenario_schneider() }}</template>
-      <template data-sb-tpl="oos">{{ scenario_oos() }}</template>
+<section class="fs-sec" id="api">
+  <div class="fs-sh"><h2>Plug in.<br>Never maintain.</h2><p>Hosted and kept current for you. One engine, three ways in.</p></div>
+  <div class="fs-api" data-term>
+    <div class="fs-code">
+      <pre data-pane="rest" data-cmd="curl -s {{ public_base_url }}/api/v1/carrier/264184 | jq '.risk | {score, level}'"><span class="d">$</span> curl -s <span class="k">{{ public_base_url }}/api/v1/carrier/264184</span> \
+    | jq '.risk | {score, level}'
+<span class="s">{ "score": 0, "level": "LOW" }</span></pre>
+      <pre data-pane="mcp" data-cmd="claude mcp add carriershield -- npx -y github:velagridlabs/carriershield-mcp" hidden><span class="d">$</span> claude mcp add carriershield -- \
+    npx -y <span class="k">github:velagridlabs/carriershield-mcp</span>
+<span class="d"># verify_usdot · search_fmcsa_carriers · batch_screen_usdots</span></pre>
+      <pre data-pane="batch" data-cmd="curl -s -X POST {{ public_base_url }}/api/v1/batch -H 'Content-Type: application/json' -d '{&quot;dot_numbers&quot;: [&quot;264184&quot;, &quot;80806&quot;]}'" hidden><span class="d">$</span> curl -s -X POST <span class="k">{{ public_base_url }}/api/v1/batch</span> \
+    -H 'Content-Type: application/json' \
+    -d '{"dot_numbers": ["264184", "80806"]}'
+<span class="d"># up to 20 per call · CSV export in the web screener</span></pre>
     </div>
+    <div class="fs-side" role="tablist" aria-label="Integration">
+      <button type="button" role="tab" data-t="rest" aria-selected="true">REST<small>GET /carrier</small></button>
+      <button type="button" role="tab" data-t="mcp" aria-selected="false" tabindex="-1">MCP<small>3 read-only tools</small></button>
+      <button type="button" role="tab" data-t="batch" aria-selected="false" tabindex="-1">Batch<small>POST /batch</small></button>
+      <div class="fs-side-actions"><button class="fs-copybtn" type="button" data-copy hidden>Copy</button><a class="fs-link mono" href="/docs">API docs →</a><a class="fs-link mono" href="/batch">Batch screener →</a></div>
+    </div>
+    <div class="fs-tf mono"><span>OpenAPI 3.1</span><span>MIT-licensed MCP</span><span>60 req/min per IP</span></div>
   </div>
 </section>
 
-<section class="section" id="methodology">
-  <div class="container">
-    <div class="section-head reveal">
-      <h2>Four signals. Every point explained.</h2>
-      <p>Deterministic rules from public FMCSA filings—never a black-box score.</p>
+<section class="fs-sec" id="pricing">
+  <div class="fs-sh"><h2>Flat pricing.<br>No contracts.</h2><p>Legacy portals run $149–$249 a month.</p></div>
+  <div class="fs-plans">
+    <div class="fs-plan">
+      <h3 class="mono">Free · live now</h3>
+      <div class="pr">$0</div>
+      <ul><li>Single lookups, no login</li><li>20-carrier batch with CSV</li><li>REST API &amp; MCP, 60 req/min</li></ul>
+      <div class="btns"><a class="btn btn-ghost" href="#field">Run a lookup</a></div>
     </div>
-
-    <div class="signal-grid">
-      <a class="signal-card reveal" href="#rules-authority" data-open-rules="authority">
-        <span class="signal-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8.5 8h7M8.5 11.5h4.5"/><circle cx="14.5" cy="16" r="2"/></svg></span>
-        <span class="signal-title">Authority</span>
-        <span class="signal-chips"><span class="pt pt-pos">+45 Inactive</span><span class="pt pt-pos">+25 &lt;90d</span><span class="pt pt-neg">−8 3y+</span></span>
-      </a>
-      <a class="signal-card reveal" href="#rules-fleet" data-open-rules="fleet">
-        <span class="signal-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 6.5h11.5v9.5H2.5z"/><path d="M14 9.5h4l3.5 3.5v3H14"/><circle cx="6.5" cy="17.5" r="1.9"/><circle cx="17.5" cy="17.5" r="1.9"/></svg></span>
-        <span class="signal-title">Fleet</span>
-        <span class="signal-chips"><span class="pt pt-pos">+25 0 units</span><span class="pt pt-pos">+15 &gt;4 drivers/unit</span><span class="pt pt-neg">−6 10+ units</span></span>
-      </a>
-      <a class="signal-card reveal" href="#rules-filings" data-open-rules="filings">
-        <span class="signal-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M12 12.5v3l2 1.2"/></svg></span>
-        <span class="signal-title">Filings</span>
-        <span class="signal-chips"><span class="pt pt-pos">+18 MCS-150 &gt;24m</span><span class="pt pt-pos">+12 Missing</span></span>
-      </a>
-      <a class="signal-card reveal" href="#rules-contact" data-open-rules="contact">
-        <span class="signal-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.8 7 8.2 6 8.2-6"/></svg></span>
-        <span class="signal-title">Contact</span>
-        <span class="signal-chips"><span class="pt pt-pos">+10 PO Box / no phone</span><span class="pt pt-pos">+8 Webmail</span></span>
-      </a>
-    </div>
-
-    <details class="rules-drawer reveal" id="rules-drawer" data-rules-drawer>
-      <summary>
-        <span>Inspect all 24 scoring rules &amp; tier thresholds</span>
-        <svg class="icon drawer-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>
-      </summary>
-      <div class="drawer-body">
-        <div class="table-wrap">
-          <table class="rules-table" aria-label="All scoring rules">
-            <tbody id="rules-authority" data-rule-group="authority">
-              <tr class="group"><th colspan="3" scope="colgroup">Authority &amp; status</th></tr>
-              <tr><td class="code">INACTIVE_STATUS</td><td>USDOT status Inactive, Out of Service or Pending</td><td class="pts pos">+45</td></tr>
-              <tr><td class="code">UNSATISFACTORY_SAFETY_RATING</td><td>FMCSA safety rating Unsatisfactory (49 CFR 385.13)</td><td class="pts pos">+45</td></tr>
-              <tr><td class="code">NEW_AUTHORITY_90D</td><td>Added to the FMCSA census under 90 days ago</td><td class="pts pos">+25</td></tr>
-              <tr><td class="code">YOUNG_AUTHORITY_180D</td><td>Added 90–180 days ago</td><td class="pts pos">+12</td></tr>
-              <tr><td class="code">ESTABLISHED_AUTHORITY</td><td>Active for more than 3 years</td><td class="pts neg">−8</td></tr>
-            </tbody>
-            <tbody id="rules-fleet" data-rule-group="fleet">
-              <tr class="group"><th colspan="3" scope="colgroup">Fleet</th></tr>
-              <tr><td class="code">ZERO_POWER_UNITS</td><td>Active registration with 0 power units</td><td class="pts pos">+25</td></tr>
-              <tr><td class="code">DRIVER_UNIT_ANOMALY</td><td>More than 4 drivers per power unit</td><td class="pts pos">+15</td></tr>
-              <tr><td class="code">LARGE_STABLE_FLEET</td><td>10 or more power units, active record</td><td class="pts neg">−6</td></tr>
-            </tbody>
-            <tbody id="rules-filings" data-rule-group="filings">
-              <tr class="group"><th colspan="3" scope="colgroup">Filings</th></tr>
-              <tr><td class="code">OVERDUE_MCS150</td><td>Last MCS-150 update over 24 months ago</td><td class="pts pos">+18</td></tr>
-              <tr><td class="code">MISSING_MCS150</td><td>No MCS-150 filing date on record</td><td class="pts pos">+12</td></tr>
-            </tbody>
-            <tbody id="rules-contact" data-rule-group="contact">
-              <tr class="group"><th colspan="3" scope="colgroup">Contact</th></tr>
-              <tr><td class="code">ADDRESS_OR_PHONE_GAP</td><td>PO Box or incomplete address, undeliverable flag, or no phone</td><td class="pts pos">+10</td></tr>
-              <tr><td class="code">FREE_WEBMAIL_DOMAIN</td><td>Registered email on a consumer webmail domain</td><td class="pts pos">+8</td></tr>
-            </tbody>
-            <tbody id="rules-records" data-rule-group="records">
-              <tr class="group"><th colspan="3" scope="colgroup">Insurance, authority &amp; crashes (scored only when the dataset responds)</th></tr>
-              <tr><td class="code">BIPD_INSURANCE_CANCELLED</td><td>BMC-35 cancellation in effect, no replacement filing</td><td class="pts pos">+25</td></tr>
-              <tr><td class="code">BIPD_BELOW_FEDERAL_MINIMUM</td><td>Highest BIPD limit under $300,000</td><td class="pts pos">+20</td></tr>
-              <tr><td class="code">BIPD_CANCELLATION_PENDING</td><td>BMC-35 cancellation with a future effective date</td><td class="pts pos">+10</td></tr>
-              <tr><td class="code">BIPD_BELOW_750K</td><td>Highest BIPD limit $300,000–$749,999</td><td class="pts pos">+6</td></tr>
-              <tr><td class="code">INVOLUNTARY_SUSPENSION_ACTIVE</td><td>Involuntary suspension in effect, served within 12 months</td><td class="pts pos">+25</td></tr>
-              <tr><td class="code">INVOLUNTARY_SUSPENSION_PENDING</td><td>Involuntary suspension notice not yet effective</td><td class="pts pos">+15</td></tr>
-              <tr><td class="code">INVOLUNTARY_SUSPENSION_REFILED</td><td>Suspension notice, BIPD refiled afterwards</td><td class="pts pos">+8</td></tr>
-              <tr><td class="code">INVOLUNTARY_SUSPENSION_HISTORICAL</td><td>Involuntary suspension served 12–24 months ago</td><td class="pts pos">+6</td></tr>
-              <tr><td class="code">VOLUNTARY_SUSPENSION_RECENT</td><td>Voluntary suspension within 12 months</td><td class="pts pos">+5</td></tr>
-              <tr><td class="code">FATAL_CRASH_24M</td><td>Fatal crash in 24 months, ≥ 1 per 100 power units</td><td class="pts pos">+15</td></tr>
-              <tr><td class="code">ELEVATED_CRASH_RATE_24M</td><td>≥ 25 crashes per 100 power units (min. 3)</td><td class="pts pos">+12</td></tr>
-              <tr><td class="code">ABOVE_AVERAGE_CRASH_RATE_24M</td><td>≥ 15 crashes per 100 power units (min. 3)</td><td class="pts pos">+6</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="tier-row" aria-label="Risk tiers">
-          <span class="tier-chip"><span class="badge badge-low">Low</span><span class="mono">0–24</span></span>
-          <span class="tier-chip"><span class="badge badge-moderate">Moderate</span><span class="mono">25–44</span></span>
-          <span class="tier-chip"><span class="badge badge-high">High</span><span class="mono">45–69</span></span>
-          <span class="tier-chip"><span class="badge badge-critical">Critical</span><span class="mono">70–100</span></span>
-        </div>
-        <p class="drawer-note">Total is clamped to 0–100. Shown at 0 points: prior revocation flag, and an active USDOT whose MC/MX/FF dockets are all inactive.</p>
-      </div>
-    </details>
-  </div>
-</section>
-
-<section class="band-dark" id="api-playground">
-  <div class="container api-grid">
-    <div class="api-copy reveal">
-      <span class="eyebrow eyebrow-dark">Automation &amp; batch</span>
-      <h2>Screen 1 carrier or 500 via API.</h2>
-      <p>Drop carrier checks into your TMS, Slack bot, or onboarding queue.</p>
-      <ul class="dark-pills">
-        <li><span class="mono">20</span> free / <span class="mono">500</span> Pro</li>
-        <li>JSON &amp; CSV</li>
-        <li>OpenAPI 3.1</li>
-      </ul>
-      <div class="action-row">
-        <a href="/batch" class="btn btn-primary">Open Batch Screener →</a>
-        <a href="/docs" class="btn btn-ghost-dark">API Docs</a>
-      </div>
-    </div>
-
-    <div class="terminal reveal" data-playground data-endpoint="/api/v1/carrier/264184">
-      <div class="term-bar">
-        <div class="term-tabs" role="tablist" aria-label="API example language">
-          <button type="button" class="term-tab is-active" role="tab" id="term-tab-curl" aria-selected="true" aria-controls="term-pane-curl" data-term-tab="curl">cURL</button>
-          <button type="button" class="term-tab" role="tab" id="term-tab-python" aria-selected="false" aria-controls="term-pane-python" tabindex="-1" data-term-tab="python">Python</button>
-          <button type="button" class="term-tab" role="tab" id="term-tab-json" aria-selected="false" aria-controls="term-pane-json" tabindex="-1" data-term-tab="json">Live JSON</button>
-        </div>
-        <div class="term-actions">
-          <button type="button" class="term-btn" data-term-copy hidden>Copy</button>
-          <button type="button" class="term-btn term-run" data-run-live hidden>▶ Run Live</button>
-        </div>
-      </div>
-      <pre class="term-pane" id="term-pane-curl" role="tabpanel" aria-labelledby="term-tab-curl" data-term-pane="curl"><span class="tok-prompt">$</span> <span class="tok-cmd">curl</span> -s <span class="tok-str">{{ public_base_url }}/api/v1/carrier/264184</span> \
-    | <span class="tok-cmd">jq</span> <span class="tok-str">'.risk | {score, level}'</span><span class="tok-out">
-<span class="tok-dim">{</span>
-  <span class="tok-key">"score"</span>: <span class="tok-num">0</span>,
-  <span class="tok-key">"level"</span>: <span class="tok-str">"LOW"</span>
-<span class="tok-dim">}</span></span></pre>
-      <pre class="term-pane" id="term-pane-python" role="tabpanel" aria-labelledby="term-tab-python" data-term-pane="python" hidden><span class="tok-kw">import</span> httpx
-
-r = httpx.get(<span class="tok-str">"{{ public_base_url }}/api/v1/carrier/264184"</span>)
-risk = r.json()[<span class="tok-str">"risk"</span>]
-<span class="tok-cmd">print</span>(risk[<span class="tok-str">"score"</span>], risk[<span class="tok-str">"level"</span>])<span class="tok-out">
-<span class="tok-dim"># → 0 LOW</span></span></pre>
-      <pre class="term-pane term-json" id="term-pane-json" role="tabpanel" aria-labelledby="term-tab-json" data-term-pane="json" data-json-out hidden>{
-  <span class="tok-key">"carrier"</span>: {
-    <span class="tok-key">"dot_number"</span>: <span class="tok-str">"264184"</span>,
-    <span class="tok-key">"legal_name"</span>: <span class="tok-str">"SCHNEIDER NATIONAL CARRIERS INC"</span>,
-    <span class="tok-key">"status_label"</span>: <span class="tok-str">"Active"</span>,
-    <span class="tok-key">"power_units"</span>: <span class="tok-num">9866</span>
-  },
-  <span class="tok-key">"risk"</span>: {
-    <span class="tok-key">"score"</span>: <span class="tok-num">0</span>,
-    <span class="tok-key">"level"</span>: <span class="tok-str">"LOW"</span>
-  }
-}</pre>
-      <div class="term-foot">
-        <span class="mono term-endpoint"><span class="term-method">GET</span> /api/v1/carrier/264184</span>
-        <span class="latency" data-latency>Snapshot</span>
-      </div>
-    </div>
-  </div>
-</section>
-
-<section class="section" id="pricing">
-  <div class="container pricing-grid">
-    <div class="compare reveal">
-      <h2>CarrierShield Pro vs. Carrier411</h2>
-      <div class="table-wrap compare-wrap">
-        <table class="compare-table">
-          <thead>
-            <tr>
-              <th scope="col"><span class="visually-hidden">Capability</span></th>
-              <th scope="col" class="us">CarrierShield Pro<span class="col-price mono">$49/mo</span></th>
-              <th scope="col" class="them">Carrier411<span class="col-price mono">$149–$249/mo</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><th scope="row">Single lookup</th><td class="us">Free, no login</td><td class="them">Paid seat</td></tr>
-            <tr><th scope="row">Score logic</th><td class="us">Every rule shown</td><td class="them">Proprietary</td></tr>
-            <tr><th scope="row">Batch + CSV</th><td class="us">20 free · 500 Pro</td><td class="them">Portal workflow</td></tr>
-            <tr><th scope="row">REST API</th><td class="us">Included</td><td class="them">Enterprise add&#8209;on</td></tr>
-            <tr><th scope="row">Contract</th><td class="us">Cancel anytime</td><td class="them">Contract terms</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="compare-foot">Verify Carrier411 pricing with the vendor.</p>
-    </div>
-
-    <div class="pro-card reveal" id="pro-access">
-      <h3>Request Pro access</h3>
-      <ol class="step-chips">
-        <li><span class="step-n">1</span>Email</li>
-        <li><span class="step-n">2</span>Reply &lt;24h</li>
-        <li><span class="step-n">3</span>Activate</li>
-      </ol>
-      <form class="form-stack" data-lead-form action="/api/v1/leads" method="post">
+    <div class="fs-plan fs-plan-pro" id="pro-access">
+      <h3 class="mono">Pro · $49/mo · waitlist</h3>
+      <div class="pr">$49<small>/MO</small></div>
+      <p class="fs-plan-lead">Onboarding by request: 500-carrier batches and watchlist alerts.</p>
+      <form class="fs-lead" data-lead-form action="/api/v1/leads" method="post">
         <div data-lead-status class="alert hidden" role="status" aria-live="polite"></div>
         <input type="hidden" name="source" value="homepage_pro_access">
         <div class="hp-field" aria-hidden="true">
           <label for="hp-web">Website</label>
           <input type="text" id="hp-web" name="website" tabindex="-1" autocomplete="off">
         </div>
-        <div class="field">
-          <label for="lead-email">Work email</label>
-          <input id="lead-email" name="email" type="email" class="input" required autocomplete="email" placeholder="dispatch@yourbrokerage.com">
-        </div>
-        <div class="form-row">
-          <div class="field">
-            <label for="lead-company">Company</label>
-            <input id="lead-company" name="company" type="text" class="input" maxlength="120" autocomplete="organization" placeholder="Apex Freight LLC">
-          </div>
-          <div class="field">
-            <label for="lead-volume">Monthly checks</label>
-            <select id="lead-volume" name="fleet_volume" class="select">
-              <option value="">Select</option>
-              <option value="1-100 / mo">1 – 100</option>
-              <option value="100-1,000 / mo">100 – 1,000</option>
-              <option value="1,000-10,000 / mo">1,000 – 10,000</option>
-              <option value="10,000+ / mo (API)">10,000+ (API)</option>
-            </select>
-          </div>
-        </div>
-        <button type="submit" class="btn btn-primary btn-block">Request Pro Access</button>
-        <p class="micro-trust">No card · Direct FMCSA data · Cancel anytime</p>
+        <label class="visually-hidden" for="lead-email">Work email</label>
+        <input id="lead-email" name="email" type="email" class="input" required autocomplete="email" placeholder="Work email">
+        <label class="visually-hidden" for="lead-company">Company</label>
+        <input id="lead-company" name="company" type="text" class="input" maxlength="120" autocomplete="organization" placeholder="Company (optional)">
+        <label class="visually-hidden" for="lead-volume">Monthly checks</label>
+        <select id="lead-volume" name="fleet_volume" class="select">
+          <option value="">Monthly checks</option>
+          <option value="1-100 / mo">1 – 100</option>
+          <option value="100-1,000 / mo">100 – 1,000</option>
+          <option value="1,000-10,000 / mo">1,000 – 10,000</option>
+          <option value="10,000+ / mo (API)">10,000+ (API)</option>
+        </select>
+        <div class="btns"><button type="submit" class="btn btn-solid">Request Pro access</button><span class="mono">No card · reply &lt; 24 h</span></div>
         {% if pro_checkout_url %}
         <a href="{{ pro_checkout_url }}" class="text-link" rel="noopener noreferrer">Or upgrade now →</a>
         {% endif %}
       </form>
     </div>
   </div>
-
-  <div class="container">
-    <details class="fineprint">
-      <summary>Verification disclaimer</summary>
-      <p>{{ disclaimer }}</p>
-    </details>
-  </div>
+  <p class="fs-note mono">Carrier411 lists $149–$249/mo · verify current pricing with the vendor.</p>
+  <details class="fineprint">
+    <summary>Verification disclaimer</summary>
+    <p>{{ disclaimer }}</p>
+  </details>
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ static_url('field.js') }}" defer></script>
 {% endblock %}

@@ -1,10 +1,13 @@
 {% extends "base.html" %}
+{% import "_field.html" as field %}
 
 {% block title %}USDOT {{ carrier.dot_number }} — {{ carrier.legal_name }} Safety &amp; Double-Brokering Risk Check | CarrierShield{% endblock %}
 {% block description %}Instant FMCSA compliance and double-brokering risk check for {{ carrier.legal_name }} (USDOT {{ carrier.dot_number }}). Status: {{ carrier.status_label }}, {{ carrier.power_units }} power units, Risk Score: {{ risk.score }}/100 ({{ risk.level }}).{% endblock %}
 {% block og_type %}article{% endblock %}
 {% block og_title %}USDOT {{ carrier.dot_number }} — {{ carrier.legal_name }} Risk Score: {{ risk.score }}/100 ({{ risk.level }}){% endblock %}
 {% block og_description %}FMCSA Status: {{ carrier.status_label }} · {{ carrier.power_units }} power units · {{ carrier.total_drivers }} drivers · Deterministic double-brokering risk report by CarrierShield.{% endblock %}
+
+{% block body_class %}page page-carrier{% endblock %}
 
 {% block head_extra %}
 <script type="application/ld+json">{{ jsonld_org | safe_jsonld }}</script>
@@ -16,7 +19,7 @@
   <div class="container">
     <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Lookup</a><span aria-hidden="true">/</span>{% if state_hub %}<a href="/carriers/{{ state_hub[0] }}">{{ state_hub[1] }}</a><span aria-hidden="true">/</span>{% endif %}<span class="mono">USDOT {{ carrier.dot_number }}</span></nav>
 
-    <article class="dossier-card">
+    <article class="dossier-card" data-field data-field-mode="record" data-void-codes="{{ void_codes }}" data-tiers="{{ tiers }}">
       <div class="dossier-bar">
         <span class="dossier-bar-label"><span class="pulse-dot{% if stale %} pulse-dot-warn{% endif %}" aria-hidden="true"></span>FMCSA census record</span>
         <span class="dossier-bar-sync">{% if fetched_at %}Synced <span class="mono">{{ fetched_at[:19] }}Z</span> · {{ "Cached" if cached else "Live FMCSA" }}{% if stale %} · Stale fallback{% endif %}{% else %}Source: dataset <span class="mono">az4n-8mr2</span>{% endif %}</span>
@@ -57,7 +60,7 @@
           </div>
 
           <div class="action-row">
-            <a href="/api/v1/carrier/{{ carrier.dot_number }}" download="usdot-{{ carrier.dot_number }}.json" class="btn btn-primary btn-sm">
+            <a href="/api/v1/carrier/{{ carrier.dot_number }}" download="usdot-{{ carrier.dot_number }}.json" class="btn btn-solid btn-sm">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>Export JSON
             </a>
             <a href="#watchlist" class="btn btn-secondary btn-sm">Watch carrier</a>
@@ -66,15 +69,8 @@
         </div>
 
         <div class="risk-card risk-card-{{ level }}">
-          <div class="gauge gauge-{{ level }} gauge-lg" data-gauge data-gauge-animate data-score="{{ risk.score }}">
-            <svg class="gauge-svg" viewBox="0 0 200 110" role="img" aria-label="Risk score {{ risk.score }} out of 100, {{ risk.level }}">
-              <path class="gauge-track" d="M20 100a80 80 0 0 1 160 0" pathLength="100"/>
-              <path class="gauge-arc" data-gauge-arc d="M20 100a80 80 0 0 1 160 0" pathLength="100" stroke-dasharray="100 101" stroke-dashoffset="{{ 100 - risk.score }}"/>
-              <path class="gauge-tick" d="M35.7 35.7L31.4 31.4M85.8 10.1L84.8 4.2M153.5 26.4L157 21.5"/>
-            </svg>
-            <div class="gauge-readout"><span class="gauge-num" data-gauge-num>{{ risk.score }}</span><span class="gauge-max">/100</span></div>
-            <span class="badge badge-{{ level }}">{{ risk.level }} RISK</span>
-          </div>
+          <span class="risk-card-label mono">Engine score · deterministic</span>
+          {{ field.readout(risk.score, risk.level) }}
           <p class="risk-summary">{{ risk.summary }}</p>
         </div>
       </div>
@@ -98,13 +94,30 @@
           <div class="kpi-value kpi-date{% if not carrier.mcs150_date %} kpi-missing{% endif %}">{{ carrier.mcs150_date or "Missing" }}</div>
         </div>
       </div>
+
+      <div class="risk-field">
+        <canvas class="fs-cv fs-cv-record" data-field-canvas role="img" aria-label="Iron-filing field for USDOT {{ carrier.dot_number }}: each rule that fired is a magnet sized by its points{% if not risk.factors %}; no rules fired, so the field lies flat{% endif %}"></canvas>
+        <div class="risk-field-side">
+          <h2 class="risk-field-title mono">Risk field · {{ risk.factors | length }} rule{{ "" if risk.factors | length == 1 else "s" }}</h2>
+          {% if risk.factors %}
+          <ul class="fs-fx" data-field-fx aria-label="Rules that fired">
+            {% for f in risk.factors %}{{ field.fx_item(f) }}{% endfor %}
+          </ul>
+          <div class="fs-tip mono"><span data-field-tip>Click a magnet to lift its rule</span><button type="button" class="fs-reset" data-field-reset>Reset</button></div>
+          <p class="risk-field-note">A lifted rule only removes its own points. The engine score is the verdict.</p>
+          {% else %}
+          <ul class="fs-fx" data-field-fx aria-label="Rules that fired"></ul>
+          <p class="risk-field-note">No rule fired on this record — an even field.</p>
+          {% endif %}
+        </div>
+      </div>
     </article>
   </div>
 </section>
 
 <section class="section section-tight">
   <div class="container">
-    <div class="panel reveal">
+    <div class="panel">
       <div class="panel-head">
         <div>
           <h2>Risk score breakdown</h2>
@@ -136,7 +149,7 @@
     </div>
 
     {% set codes = risk.factors | map(attribute="code") | list %}
-    <section class="records reveal" id="fmcsa-records" aria-labelledby="records-title">
+    <section class="records" id="fmcsa-records" aria-labelledby="records-title">
       <div class="records-head">
         <div>
           <h2 id="records-title">Insurance, authority &amp; crashes</h2>
@@ -160,7 +173,7 @@
         {% else %}{% set ins_badge = ("No BIPD listed", "info") %}{% endif %}
         <article class="rec-card rec-tone-{{ ins_badge[1] }}" data-dataset="insurance" data-status="{{ insurance.status }}">
           <header class="rec-head">
-            <span class="rec-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" focusable="false"><path d="M12 3.5 19 6v5.6c0 4.4-2.9 7.7-7 9-4.1-1.3-7-4.6-7-9V6l7-2.5z"/><path d="M9 12h6M12 9v6"/></svg></span>
+            <span class="rec-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" focusable="false"><rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8.5 8h7M8.5 11.5h7M8.5 15h4"/></svg></span>
             <div class="rec-title"><h3>Insurance filings</h3><span class="rec-src mono">c5y8-a4uz</span></div>
             <span class="badge badge-{{ ins_badge[1] }}">{{ ins_badge[0] }}</span>
           </header>
@@ -343,7 +356,7 @@
     </section>
 
     <div class="kv-grid">
-      <div class="panel reveal">
+      <div class="panel">
         <h3>Authority &amp; identity</h3>
         <table class="kv-table">
           <tbody>
@@ -365,7 +378,7 @@
         </table>
       </div>
 
-      <div class="panel reveal">
+      <div class="panel">
         <h3>Fleet, safety &amp; contact</h3>
         <table class="kv-table">
           <tbody>
@@ -385,7 +398,7 @@
     </div>
 
     {% if carrier.cargo_carried %}
-    <div class="panel reveal">
+    <div class="panel">
       <h3>Authorized cargo</h3>
       <div class="pill-list">
         {% for item in carrier.cargo_carried %}
@@ -395,17 +408,14 @@
     </div>
     {% endif %}
 
-    <div class="watch-panel reveal" id="watchlist">
+    <div class="watch-panel" id="watchlist">
       <div class="watch-copy">
-        <span class="eyebrow">Pro watchlist alerts</span>
+        <span class="eyebrow">Pro watchlist · waitlist</span>
         <h2>Monitor USDOT {{ carrier.dot_number }}</h2>
-        <p>Alert me if <strong>{{ carrier.legal_name }}</strong> goes inactive, refiles its MCS-150, or changes phone, email or fleet size.</p>
-        <ul class="watch-ticks">
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Email or webhook</li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>12h FMCSA sync</li>
-        </ul>
+        <p>Join the waitlist for alerts when <strong>{{ carrier.legal_name }}</strong> goes inactive, refiles its MCS-150, or changes contact or fleet details.</p>
+        <p class="watch-honest mono">Not live yet · onboarding by request</p>
         {% if pro_checkout_url %}
-        <a href="{{ pro_checkout_url }}" class="text-link" rel="noopener noreferrer">Activate Pro Watchlist ($49/mo) →</a>
+        <a href="{{ pro_checkout_url }}" class="text-link" rel="noopener noreferrer">Pro checkout ($49/mo) →</a>
         {% endif %}
       </div>
 
@@ -425,8 +435,8 @@
           <label for="watch-company">Company</label>
           <input id="watch-company" name="company" type="text" class="input" maxlength="120" autocomplete="organization" placeholder="Your brokerage">
         </div>
-        <button type="submit" class="btn btn-primary btn-block">Watch USDOT {{ carrier.dot_number }}</button>
-        <p class="micro-trust">No card · Early access · Reply &lt;24h</p>
+        <button type="submit" class="btn btn-solid btn-block">Join waitlist for USDOT {{ carrier.dot_number }}</button>
+        <p class="micro-trust mono">No card · reply &lt; 24 h</p>
       </form>
     </div>
 
@@ -435,4 +445,8 @@
     </div>
   </div>
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ static_url('field.js') }}" defer></script>
 {% endblock %}
