@@ -602,9 +602,11 @@ class TestFetchAndFallback:
         with client:
             data = client.get("/api/v1/carrier/3336264").json()
         assert counter["upstream_calls"] == 1
-        assert counter["supplemental_calls"] == 4  # insurance, revocations, 2 crash queries
+        # insurance, revocations, 2 crash queries, OOS orders, operating authority
+        assert counter["supplemental_calls"] == 6
         assert data["datasets"] == {
-            "census": "ok", "insurance": "ok", "revocations": "ok", "crashes": "ok"
+            "census": "ok", "insurance": "ok", "revocations": "ok", "crashes": "ok",
+            "out_of_service": "ok", "authority": "ok",
         }
         assert data["revocations"]["total_orders"] == 1
         assert data["revocations"]["orders"][0]["duplicate_rows"] == 51
@@ -744,7 +746,7 @@ class TestFetchAndFallback:
         )
         asyncio.run(fmcsa.get_carrier("003336264"))
         supp = [r for r in seen if "az4n-8mr2" not in r.url.path]
-        assert len(supp) == 4
+        assert len(supp) == 6
         for req in supp:
             qs = parse_qs(req.url.query.decode())
             dot = (qs.get("usdot_number") or qs.get("dot_number"))[0]
@@ -875,7 +877,7 @@ class TestSQLiteCache:
         first = asyncio.run(fmcsa.get_carrier("3336264"))
         assert first.cached is True
         assert counter.get("census", 0) == 0
-        assert counter["supplemental"] == 4
+        assert counter["supplemental"] == 6
         assert first.datasets.revocations == "ok"
         assert any(f.code == "INVOLUNTARY_SUSPENSION_ACTIVE" for f in first.risk.factors)
         row = sqlite3.connect(path).execute(
@@ -884,7 +886,7 @@ class TestSQLiteCache:
         assert row[0] and row[1] == first.risk.score
         # second view served entirely from cache
         second = asyncio.run(fmcsa.get_carrier("3336264"))
-        assert counter["supplemental"] == 4 and counter.get("census", 0) == 0
+        assert counter["supplemental"] == 6 and counter.get("census", 0) == 0
         assert second.revocations == first.revocations
         assert second.risk == first.risk
 
@@ -895,7 +897,7 @@ class TestSQLiteCache:
         live = asyncio.run(fmcsa.get_carrier("1006607"))
         cached = asyncio.run(fmcsa.get_carrier("1006607"))
         assert live.cached is False and cached.cached is True
-        assert counter == {"census": 1, "supplemental": 4}
+        assert counter == {"census": 1, "supplemental": 6}
         assert cached.insurance == live.insurance
         assert cached.revocations == live.revocations
         assert cached.risk == live.risk
@@ -912,7 +914,7 @@ class TestSQLiteCache:
         assert entry is not None and entry.supplemental is not None
         resp = asyncio.run(fmcsa.get_carrier("871751"))
         assert resp.datasets.insurance == "ok"
-        assert counter["supplemental"] == 4
+        assert counter["supplemental"] == 6
 
     def test_corrupt_supplemental_json_is_rehydrated(self) -> None:
         db = Database(":memory:")
@@ -923,7 +925,7 @@ class TestSQLiteCache:
             conn.execute("UPDATE carrier_cache SET supplemental_json = '{not json'")
         resp = asyncio.run(fmcsa.get_carrier("871751"))
         assert resp.datasets.insurance == "ok"
-        assert counter["supplemental"] == 8
+        assert counter["supplemental"] == 12
 
     def test_unavailable_dataset_is_retried_after_window(self) -> None:
         db = Database(":memory:")
@@ -932,7 +934,7 @@ class TestSQLiteCache:
         fmcsa = _client_for(db, failing, counter, supplemental_retry_seconds=3600)
         assert asyncio.run(fmcsa.get_carrier("871751")).datasets.insurance == "unavailable"
         assert asyncio.run(fmcsa.get_carrier("871751")).datasets.insurance == "unavailable"
-        assert counter["supplemental"] == 4  # inside retry window: no refetch
+        assert counter["supplemental"] == 6  # inside retry window: no refetch
 
         healed = _client_for(db, SUPPLEMENTAL, counter, supplemental_retry_seconds=0)
         resp = asyncio.run(healed.get_carrier("871751"))
@@ -981,10 +983,14 @@ class TestSQLiteCache:
             data = client.post(
                 "/api/v1/batch", json={"dot_numbers": ["871751", "3336264"]}
             ).json()
-        assert counter["supplemental_calls"] == before
+        # Only the row without fresh enrichment gets the two bulk status queries
+        # (OOS orders + operating authority); insurance etc. are still not fetched.
+        assert counter["supplemental_calls"] == before + 2
         by_dot = {r["carrier"]["dot_number"]: r for r in data["results"]}
         assert by_dot["871751"]["datasets"]["insurance"] == "ok"
         assert by_dot["3336264"]["datasets"]["insurance"] == "not_queried"
+        assert by_dot["3336264"]["datasets"]["out_of_service"] == "ok"
+        assert by_dot["3336264"]["datasets"]["authority"] == "ok"
 
 
 # =============================================================================
@@ -1018,7 +1024,7 @@ class TestAPIAndHTML:
         client, _ = _build_test_client(RECORDS)
         with client:
             fm = client.get("/api/v1/health").json()["fmcsa"]
-        assert fm["supplemental_datasets"] == ["c5y8-a4uz", "wb4f-neki", "aayw-vxb3"]
+        assert fm["supplemental_datasets"] == ["c5y8-a4uz", "wb4f-neki", "aayw-vxb3", "p2mt-9ige", "inys-ebih"]
 
     def test_carrier_page_renders_panels_with_strict_csp(self) -> None:
         client, _ = _build_test_client(RECORDS, supplemental=SUPPLEMENTAL)
@@ -1059,7 +1065,8 @@ class TestAPIAndHTML:
     def test_build_carrier_response_defaults_to_not_queried(self) -> None:
         resp = build_carrier_response(SAMPLE_SCHNEIDER, cached=True)
         assert resp.datasets.model_dump() == {
-            "census": "ok", "insurance": "not_queried", "revocations": "not_queried", "crashes": "not_queried"
+            "census": "ok", "insurance": "not_queried", "revocations": "not_queried",
+            "crashes": "not_queried", "out_of_service": "not_queried", "authority": "not_queried",
         }
         assert resp.supplemental_fetched_at is None
 

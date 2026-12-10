@@ -15,6 +15,7 @@
 
 {% block content %}
 {% set level = risk.level | lower %}
+{% set op = operating_status %}
 <section class="dossier-head">
   <div class="container">
     <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Lookup</a><span aria-hidden="true">/</span>{% if state_hub %}<a href="/carriers/{{ state_hub[0] }}">{{ state_hub[1] }}</a><span aria-hidden="true">/</span>{% endif %}<span class="mono">USDOT {{ carrier.dot_number }}</span></nav>
@@ -25,6 +26,12 @@
         <span class="dossier-bar-sync">{% if fetched_at %}Synced <span class="mono">{{ fetched_at[:19] }}Z</span> · {{ "Cached" if cached else "Live FMCSA" }}{% if stale %} · Stale fallback{% endif %}{% else %}Source: dataset <span class="mono">az4n-8mr2</span>{% endif %}</span>
       </div>
 
+      {% if op.code == "OUT_OF_SERVICE" %}
+      <div class="oos-banner" role="alert" data-oos-banner>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4 21 19.5H3z"/><path d="M12 10v4.2M12 17.2v.1"/></svg>
+        <div><strong>Federal out-of-service order in effect</strong><span>Issued <span class="mono">{{ out_of_service.latest_active_date or "date not listed" }}</span> · {{ out_of_service.latest_active_reason or "reason not listed" }} · not rescinded in <span class="mono">p2mt-9ige</span>. Do not tender freight.</span></div>
+      </div>
+      {% endif %}
       <div class="dossier-body">
         <div class="dossier-identity">
           <div class="carrier-kicker">
@@ -32,10 +39,12 @@
             {% if carrier.docket_number %}
             <span class="id-chip mono">{{ carrier.docket_number }}</span>
             {% endif %}
-            {% if carrier.status_code == "A" %}
+            {% if op.code == "ACTIVE" %}
             <span class="badge badge-active">FMCSA Active</span>
+            {% elif op.code == "ACTIVE_UNVERIFIED" %}
+            <span class="badge badge-moderate">{{ op.label }}</span>
             {% else %}
-            <span class="badge badge-inactive">Status: {{ carrier.status_label }}</span>
+            <span class="badge badge-inactive" data-operating-status="{{ op.code }}">{{ op.label }}</span>
             {% endif %}
             {% if carrier.hm_ind %}
             <span class="badge badge-moderate">HazMat</span>
@@ -152,14 +161,106 @@
     <section class="records" id="fmcsa-records" aria-labelledby="records-title">
       <div class="records-head">
         <div>
-          <h2 id="records-title">Insurance, authority &amp; crashes</h2>
-          <p class="section-sub">Three live FMCSA datasets, scored only when they answer.</p>
+          <h2 id="records-title">Orders, authority, insurance &amp; crashes</h2>
+          <p class="section-sub">Five live FMCSA datasets, scored only when they answer.</p>
         </div>
         <ul class="records-legend" aria-label="Datasets">
           <li><span class="status-dot status-{{ insurance.status }}" aria-hidden="true"></span><span class="mono">c5y8-a4uz</span></li>
           <li><span class="status-dot status-{{ revocations.status }}" aria-hidden="true"></span><span class="mono">wb4f-neki</span></li>
           <li><span class="status-dot status-{{ crashes.status }}" aria-hidden="true"></span><span class="mono">aayw-vxb3</span></li>
+          <li><span class="status-dot status-{{ out_of_service.status }}" aria-hidden="true"></span><span class="mono">p2mt-9ige</span></li>
+          <li><span class="status-dot status-{{ authority.status }}" aria-hidden="true"></span><span class="mono">inys-ebih</span></li>
         </ul>
+      </div>
+
+      <div class="records-grid records-grid-2">
+        {# ---------------- Out-of-service orders ---------------- #}
+        {% if out_of_service.status != "ok" %}{% set oos_badge = ("Unavailable", "moderate") if out_of_service.status == "unavailable" else ("Not checked", "info") %}
+        {% elif out_of_service.in_effect %}{% set oos_badge = ("Out of service", "critical") %}
+        {% elif out_of_service.rescinded_orders %}{% set oos_badge = ("Rescinded only", "info") %}
+        {% else %}{% set oos_badge = ("None on file", "low") %}{% endif %}
+        <article class="rec-card rec-tone-{{ oos_badge[1] }}" data-dataset="out_of_service" data-status="{{ out_of_service.status }}">
+          <header class="rec-head">
+            <span class="rec-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></svg></span>
+            <div class="rec-title"><h3>Out-of-service orders</h3><span class="rec-src mono">p2mt-9ige</span></div>
+            <span class="badge badge-{{ oos_badge[1] }}">{{ oos_badge[0] }}</span>
+          </header>
+          {% if out_of_service.status == "unavailable" %}
+          <div class="rec-empty rec-empty-warn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4 21 19.5H3z"/><path d="M12 10v4.2M12 17.2v.1"/></svg><div><strong>Temporarily unavailable from FMCSA</strong><span>Out-of-service status is unknown, not clear. Verify before tendering.</span></div></div>
+          {% elif out_of_service.status == "not_queried" %}
+          <div class="rec-empty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5M12 15.6v.1"/></svg><div><strong>Not checked for this record</strong><span>Order status loads on the next live lookup.</span></div></div>
+          {% else %}
+          <dl class="rec-stats">
+            <div><dt>In effect</dt><dd class="mono{% if out_of_service.active_orders %} is-alert{% endif %}">{{ out_of_service.active_orders }}</dd></div>
+            <div><dt>Rescinded</dt><dd class="mono">{{ out_of_service.rescinded_orders }}</dd></div>
+            <div><dt>Latest order</dt><dd class="mono rec-dd-date">{{ out_of_service.latest_active_date or (out_of_service.orders[0].oos_date if out_of_service.orders else "—") or "—" }}</dd></div>
+          </dl>
+          {% if out_of_service.orders %}
+          <ol class="rec-timeline">
+            {% for o in out_of_service.orders[:3] %}
+            <li class="rec-tl-{{ 'involuntary' if o.in_effect else 'other' }}">
+              <span class="rec-tl-date mono">{{ o.oos_date or "—" }}</span>
+              <span class="rec-tl-body"><strong>{{ o.reason }}</strong><span class="rec-row-sub">{% if o.in_effect %}In effect · no rescind date{% else %}Rescinded <span class="mono">{{ o.rescind_date or "—" }}</span>{% endif %}</span></span>
+            </li>
+            {% endfor %}
+          </ol>
+          {% if out_of_service.orders | length > 3 %}
+          <details class="rec-drawer">
+            <summary><span>View all {{ out_of_service.orders | length }} orders</span><svg class="icon drawer-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="table-wrap">
+              <table class="rec-table">
+                <caption class="visually-hidden">FMCSA out-of-service orders for USDOT {{ carrier.dot_number }}</caption>
+                <thead><tr><th scope="col">Order</th><th scope="col" class="num">Issued</th></tr></thead>
+                <tbody>
+                  {% for o in out_of_service.orders %}
+                  <tr><td><span class="rec-row-top">{{ o.reason }}</span><span class="rec-row-sub">{% if o.in_effect %}In effect{% else %}Rescinded <span class="mono">{{ o.rescind_date or "—" }}</span>{% endif %}</span></td><td class="num mono">{{ o.oos_date or "—" }}</td></tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          {% endif %}
+          {% else %}
+          <div class="rec-empty rec-empty-ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><div><strong>No out-of-service order on file</strong><span>Nothing for this USDOT in FMCSA&rsquo;s published OOS orders.</span></div></div>
+          {% endif %}
+          {% endif %}
+        </article>
+
+        {# ---------------- Operating authority ---------------- #}
+        {% set auth_labels = {"ACTIVE": ("Active", "low"), "PENDING": ("Pending", "high"), "INACTIVE": ("Inactive", "critical"), "NONE_ON_FILE": ("Not listed", "info"), "UNKNOWN": ("Unknown", "info")} %}
+        {% if authority.status != "ok" %}{% set auth_badge = ("Unavailable", "moderate") if authority.status == "unavailable" else ("Not checked", "info") %}
+        {% else %}{% set auth_badge = auth_labels[authority.overall] %}{% endif %}
+        <article class="rec-card rec-tone-{{ auth_badge[1] }}" data-dataset="authority" data-status="{{ authority.status }}" data-authority="{{ authority.overall }}">
+          <header class="rec-head">
+            <span class="rec-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" focusable="false"><path d="M12 3.5 19 6.5v5c0 4.3-2.9 7.6-7 9-4.1-1.4-7-4.7-7-9v-5z"/><path d="m9 12 2.2 2.2L15.5 10"/></svg></span>
+            <div class="rec-title"><h3>Operating authority</h3><span class="rec-src mono">inys-ebih</span></div>
+            <span class="badge badge-{{ auth_badge[1] }}">{{ auth_badge[0] }}</span>
+          </header>
+          {% if authority.status == "unavailable" %}
+          <div class="rec-empty rec-empty-warn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4 21 19.5H3z"/><path d="M12 10v4.2M12 17.2v.1"/></svg><div><strong>Temporarily unavailable from FMCSA</strong><span>Not scored. Verify authority in FMCSA L&amp;I.</span></div></div>
+          {% elif authority.status == "not_queried" %}
+          <div class="rec-empty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5M12 15.6v.1"/></svg><div><strong>Not checked for this record</strong><span>Authority status loads on the next live lookup.</span></div></div>
+          {% elif not authority.authorities %}
+          <div class="rec-empty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5M12 15.6v.1"/></svg><div><strong>No authority row in this dataset</strong><span>It lists only part of carriers, so status is unknown, not inactive. Verify in FMCSA L&amp;I.</span></div></div>
+          {% else %}
+          <dl class="rec-stats">
+            <div><dt>Active</dt><dd class="mono">{{ authority.active_count }}</dd></div>
+            <div><dt>Pending</dt><dd class="mono">{{ authority.pending_count }}</dd></div>
+            <div><dt>Inactive</dt><dd class="mono{% if authority.overall == 'INACTIVE' %} is-alert{% endif %}">{{ authority.inactive_count }}</dd></div>
+          </dl>
+          <div class="table-wrap">
+            <table class="rec-table">
+              <caption class="visually-hidden">FMCSA operating authorities for USDOT {{ carrier.dot_number }}</caption>
+              <thead><tr><th scope="col">Authority</th><th scope="col" class="num">Status</th></tr></thead>
+              <tbody>
+                {% for a in authority.authorities[:6] %}
+                <tr><td><span class="rec-row-top">{{ a.authority_type }}</span><span class="rec-row-sub mono">{{ a.docket_number or "No docket" }}</span></td><td class="num"><span class="badge badge-{{ 'low' if a.status == 'Active' else ('high' if a.status == 'Pending' else 'info') }}">{{ a.status }}</span></td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% endif %}
+        </article>
       </div>
 
       <div class="records-grid">
@@ -363,7 +464,9 @@
             <tr><th>USDOT number</th><td class="mono">{{ carrier.dot_number }}</td></tr>
             <tr><th>Legal name</th><td>{{ carrier.legal_name }}</td></tr>
             <tr><th>DBA name</th><td>{{ carrier.dba_name or "—" }}</td></tr>
-            <tr><th>Operating status</th><td>{{ carrier.status_label }} (<span class="mono">{{ carrier.status_code or "N/A" }}</span>)</td></tr>
+            <tr><th>Operating status</th><td>{{ op.label }}<span class="kv-sub">{{ op.detail }}</span></td></tr>
+            <tr><th>USDOT status (census)</th><td>{{ carrier.usdot_status_label }} (<span class="mono">{{ carrier.status_code or "N/A" }}</span>)</td></tr>
+            <tr><th>Operating authority</th><td>{% if authority.status == "ok" %}{{ {"ACTIVE": "Active", "PENDING": "Pending", "INACTIVE": "Inactive", "NONE_ON_FILE": "Not listed in inys-ebih", "UNKNOWN": "Unknown"}[authority.overall] }}{% else %}{{ "Unavailable" if authority.status == "unavailable" else "Not checked" }}{% endif %}</td></tr>
             <tr><th>MC / docket number</th><td class="mono">{{ carrier.docket_number or "—" }}</td></tr>
             <tr><th>Operation scope</th><td>{{ carrier.carrier_operation_label or "—" }}</td></tr>
             <tr><th>Classification</th><td>{{ carrier.classdef or "—" }}</td></tr>

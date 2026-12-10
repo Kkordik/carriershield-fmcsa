@@ -11,6 +11,8 @@ SOCRATA_RESOURCE_ROOT = "https://data.transportation.gov/resource"
 DEFAULT_INSURANCE_URL = f"{SOCRATA_RESOURCE_ROOT}/c5y8-a4uz.json"
 DEFAULT_REVOCATIONS_URL = f"{SOCRATA_RESOURCE_ROOT}/wb4f-neki.json"
 DEFAULT_CRASHES_URL = f"{SOCRATA_RESOURCE_ROOT}/aayw-vxb3.json"
+DEFAULT_OOS_URL = f"{SOCRATA_RESOURCE_ROOT}/p2mt-9ige.json"
+DEFAULT_AUTHORITY_URL = f"{SOCRATA_RESOURCE_ROOT}/inys-ebih.json"
 
 
 # IndexNow spec: 8-128 characters from a-z, A-Z, 0-9 and "-".
@@ -119,6 +121,8 @@ class Settings:
     socrata_insurance_url: str = DEFAULT_INSURANCE_URL
     socrata_revocations_url: str = DEFAULT_REVOCATIONS_URL
     socrata_crashes_url: str = DEFAULT_CRASHES_URL
+    socrata_oos_url: str = DEFAULT_OOS_URL
+    socrata_authority_url: str = DEFAULT_AUTHORITY_URL
     supplemental_enabled: bool = True
     supplemental_timeout_seconds: float = 6.0
     # How soon a dataset that was unavailable on the last lookup is retried.
@@ -159,6 +163,8 @@ class Settings:
                 "SOCRATA_REVOCATIONS_URL", DEFAULT_REVOCATIONS_URL
             ),
             socrata_crashes_url=_env_https_url("SOCRATA_CRASHES_URL", DEFAULT_CRASHES_URL),
+            socrata_oos_url=_env_https_url("SOCRATA_OOS_URL", DEFAULT_OOS_URL),
+            socrata_authority_url=_env_https_url("SOCRATA_AUTHORITY_URL", DEFAULT_AUTHORITY_URL),
             supplemental_enabled=_env_bool("SUPPLEMENTAL_ENABLED", True),
             supplemental_timeout_seconds=_env_float("SUPPLEMENTAL_TIMEOUT_SECONDS", 6.0),
             supplemental_retry_seconds=_env_float("SUPPLEMENTAL_RETRY_SECONDS", 300.0),

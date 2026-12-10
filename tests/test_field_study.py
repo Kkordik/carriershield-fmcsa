@@ -133,7 +133,7 @@ def test_carrier_page_field_uses_real_engine_factors() -> None:
     assert 'data-field-mode="record"' in risky
     assert 'data-code="NEW_AUTHORITY_90D" data-pts="25"' in risky
     assert "Engine score · deterministic" in risky
-    assert "Insurance, authority &amp; crashes" in risky
+    assert "Orders, authority, insurance &amp; crashes" in risky
     assert "Risk score breakdown" in risky
     assert 'data-code="ESTABLISHED_AUTHORITY" data-pts="-8" data-sev="positive"' in clean
     assert "<b data-field-score>0</b>" in clean

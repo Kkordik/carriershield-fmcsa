@@ -4,7 +4,7 @@
 
 Instant U.S. DOT / FMCSA motor carrier verification, deterministic **Double-Brokering & Compliance Risk Scoring (0–100)**, batch USDOT screening with CSV export, programmatic SEO carrier pages, and a FastAPI REST API.
 
-Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census, BIPD insurance filings, authority suspension orders, and 24-month crash records) — delivering auditable, zero-hallucination carrier verdicts through a zero-maintenance hosted web UI, REST API, batch screener, and MCP server.
+Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census, federal out-of-service orders, operating-authority status, BIPD insurance filings, authority suspension orders, and 24-month crash records) — delivering auditable, zero-hallucination carrier verdicts through a zero-maintenance hosted web UI, REST API, batch screener, and MCP server.
 
 ## Features
 
@@ -13,9 +13,9 @@ Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census
 - **Batch USDOT Screener (`/batch`)**: Paste up to 20 USDOT numbers for one-shot batch FMCSA screening and RFC-4180 CSV export (with spreadsheet formula-injection neutralization).
 - **Production REST API (`/docs`)**:
   - `GET /api/v1/health` — Database and Socrata configuration health (never exposes secrets)
-  - `GET /api/v1/carrier/{dot_number}` — Single carrier profile + risk breakdown, enriched in parallel with FMCSA insurance filings (`c5y8-a4uz`), authority suspension orders (`wb4f-neki`) and 24-month crash history (`aayw-vxb3`). Per-dataset status is in `datasets`; a failing dataset is reported `unavailable`, never fails the lookup and never adds risk points. Schemas and rule calibration: [`docs/SOCRATA_SCHEMAS.md`](docs/SOCRATA_SCHEMAS.md)
+  - `GET /api/v1/carrier/{dot_number}` — Single carrier profile + risk breakdown, enriched in parallel with FMCSA insurance filings (`c5y8-a4uz`), authority suspension orders (`wb4f-neki`), 24-month crash history (`aayw-vxb3`), federal out-of-service orders (`p2mt-9ige`) and operating-authority status (`inys-ebih`). `operating_status` gives one broker-facing status that is never "Active" while an out-of-service order is in effect. Per-dataset status is in `datasets`; a failing dataset is reported `unavailable`, never fails the lookup and never adds risk points. Schemas and rule calibration: [`docs/SOCRATA_SCHEMAS.md`](docs/SOCRATA_SCHEMAS.md)
   - `GET /api/v1/search?q=...&state=...&limit=20` — Hardened carrier search
-  - `POST /api/v1/batch` — Up to 20 USDOT numbers per request
+  - `POST /api/v1/batch` — Up to 20 USDOT numbers per request; every row is checked for out-of-service orders and operating authority (two bulk queries), even when its insurance/crash enrichment is not cached
   - `POST /api/v1/leads` — Rate-limited Pro API & Watchlist lead capture (supports optional `PRO_CHECKOUT_URL`)
 - **SEO & AI Discovery**: `/robots.txt`, dynamic `/sitemap.xml` (populated from cached/viewed carriers), and `/llms.txt`.
 - **Programmatic SEO**: `/carriers` state directory and `/carriers/{ST}` hubs (active carriers, largest fleets first, 50 per page), a sharded `/sitemap-index.xml` → `/sitemaps/core.xml` + `/sitemaps/carriers-{n}.xml` (5,000 URLs per shard, ordered by USDOT), and IndexNow support (`/{INDEXNOW_KEY}.txt`).
@@ -38,6 +38,12 @@ Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census
 | `MISSING_MCS150` | `mcs150_date` missing | +12 | Moderate |
 | `FREE_WEBMAIL_DOMAIN` | Commercial contact uses personal webmail (`gmail.com`, `yahoo.com`, `hotmail.com`, `outlook.com`, `aol.com`, etc.) | +8 | Moderate |
 | `ADDRESS_OR_PHONE_GAP` | PO Box, missing/undeliverable physical address, or no phone | +10 | Moderate |
+| `FMCSA_OUT_OF_SERVICE_ORDER` | Any `p2mt-9ige` order with no `rescind_date` — forces `CRITICAL` (score ≥ 85) and voids credits | +85 | Critical |
+| `OOS_ORDER_RESCINDED` | Only rescinded OOS orders on file (shown as history) | 0 | Info |
+| `OPERATING_AUTHORITY_INACTIVE` | For-hire carrier or broker, every `inys-ebih` authority Inactive/Withdrawn (voids credits) | +45 | Critical |
+| `OPERATING_AUTHORITY_PENDING` | For-hire carrier or broker, only Pending authority (voids credits) | +45 | High |
+
+Insurance, suspension and crash rules are listed in [`docs/SOCRATA_SCHEMAS.md`](docs/SOCRATA_SCHEMAS.md) and `/llms.txt`. A dataset that does not answer adds no points and is reported `unavailable`; for out-of-service orders the status then reads "USDOT Active · OOS not checked", never "Active".
 
 Scores are clamped to `0–100`: `LOW` (0–24), `MODERATE` (25–44), `HIGH` (45–69), `CRITICAL` (70–100).
 
@@ -62,6 +68,8 @@ cp .env.example .env
 ```bash
 # Seed active interstate carriers from FMCSA az4n-8mr2 (keyset paging, one SQLite
 # transaction per page; cached insurance/revocation/crash enrichment is preserved).
+# Each page is also checked for unrescinded out-of-service orders (p2mt-9ige) so state
+# hubs never list a carrier under a live order as LOW; --skip-oos turns that off.
 python -m app.seed_pseo --limit 25000 --batch-size 1000
 python -m app.seed_pseo --limit 2000 --state TX --min-power-units 5 --dry-run
 

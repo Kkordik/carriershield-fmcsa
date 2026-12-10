@@ -11,6 +11,11 @@ the run well inside a 256 MB container even for 25k+ carriers.
 Cached supplemental enrichment (insurance, revocations, crashes) is never overwritten;
 when it exists, the stored risk score is recomputed with it so seeding never
 downgrades an enriched score to a census-only one.
+
+Each page is also checked against unrescinded federal out-of-service orders
+(p2mt-9ige, chunked IN-list queries) so a state hub never lists a carrier under a
+live OOS order as LOW. If that check fails, the page is stored census-only as before
+and a warning is logged. ``--skip-oos`` turns the check off.
 """
 
 from __future__ import annotations
@@ -32,8 +37,10 @@ from app.fmcsa import (
     FMCSAValidationError,
     build_carrier_response,
     load_supplemental,
+    parse_oos_rows,
     validate_state_code,
 )
+from app.models import SupplementalData
 
 logger = logging.getLogger("carriershield.seed_pseo")
 
@@ -44,6 +51,9 @@ MAX_BATCH_SIZE = 5000
 MAX_LIMIT = 2_000_000
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 MAX_BACKOFF_SECONDS = 60.0
+# USDOTs per p2mt-9ige IN-list request (keeps the GET URL around 2 KB).
+OOS_CHUNK = 150
+OOS_ROW_LIMIT = 5000
 
 Fetcher = Callable[[dict[str, str]], list[dict[str, Any]]]
 
@@ -58,6 +68,8 @@ class SeedStats:
     fetched: int = 0
     upserted: int = 0
     skipped: int = 0
+    oos_in_effect: int = 0
+    oos_pages_unchecked: int = 0
     preserved_supplemental: int = 0
     last_dot: int = 0
     elapsed_seconds: float = 0.0
@@ -97,11 +109,12 @@ class SocrataCensusFetcher:
         self,
         settings: Settings,
         *,
+        url: str | None = None,
         client: httpx.Client | None = None,
         max_retries: int = 5,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        self.url = settings.socrata_base_url
+        self.url = url or settings.socrata_base_url
         self.max_retries = max(1, max_retries)
         self._sleep = sleep
         self._owns_client = client is None
@@ -172,13 +185,41 @@ def _row_dot(raw: dict[str, Any]) -> str | None:
     return text.lstrip("0") or None
 
 
+def fetch_active_oos(fetch: Fetcher, dots: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Unrescinded p2mt-9ige orders for ``dots`` (validated digits), grouped by USDOT."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for start in range(0, len(dots), OOS_CHUNK):
+        chunk = [d for d in dots[start : start + OOS_CHUNK] if DOT_RE.match(d)]
+        if not chunk:
+            continue
+        in_list = ",".join(f"'{d}'" for d in chunk)
+        rows = fetch(
+            {
+                "$select": "dot_number,oos_date,oos_reason,status,rescind_date",
+                "$where": f"rescind_date IS NULL AND dot_number in ({in_list})",
+                "$limit": str(OOS_ROW_LIMIT),
+            }
+        )
+        for row in rows:
+            if isinstance(row, dict):
+                dot = _row_dot(row)
+                if dot:
+                    grouped.setdefault(dot, []).append(row)
+    return grouped
+
+
 def prepare_batch(
     rows: list[dict[str, Any]],
     existing_supplemental: dict[str, dict[str, Any]],
     *,
     fetched_at: float,
+    active_oos: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Turn raw census rows into upsert rows. Returns (rows, skipped, enriched)."""
+    """Turn raw census rows into upsert rows. Returns (rows, skipped, enriched).
+
+    ``active_oos`` (None = not checked) only feeds the stored risk tier; it is never
+    written as cached enrichment, so the carrier page still runs its full live check.
+    """
     prepared: list[dict[str, Any]] = []
     skipped = 0
     enriched = 0
@@ -188,9 +229,15 @@ def prepare_batch(
             skipped += 1
             continue
         supplemental = load_supplemental(existing_supplemental.get(dot))
+        risk_supp = supplemental
+        if active_oos is not None and (
+            supplemental is None or supplemental.out_of_service.status != "ok"
+        ):
+            risk_supp = (supplemental or SupplementalData()).model_copy(deep=True)
+            risk_supp.out_of_service = parse_oos_rows(active_oos.get(dot, []), dot)
         try:
             resp = build_carrier_response(
-                raw, cached=False, fetched_at=fetched_at, supplemental=supplemental
+                raw, cached=False, fetched_at=fetched_at, supplemental=risk_supp
             )
         except (ValidationError, ValueError, TypeError):
             skipped += 1
@@ -224,6 +271,7 @@ def seed(
     dry_run: bool = False,
     pause_seconds: float = 0.5,
     sleep: Callable[[float], None] = time.sleep,
+    oos_fetch: Fetcher | None = None,
 ) -> SeedStats:
     """Page through the census and upsert each page; never buffers more than one page."""
     if not dry_run and db is None:
@@ -258,7 +306,17 @@ def seed(
 
         now = time.time()
         existing = {} if db is None else db.get_supplemental_bulk([str(d) for d in numeric_dots])
-        prepared, skipped, enriched = prepare_batch(rows, existing, fetched_at=now)
+        active_oos: dict[str, list[dict[str, Any]]] | None = None
+        if oos_fetch is not None:
+            try:
+                active_oos = fetch_active_oos(oos_fetch, [str(d) for d in numeric_dots])
+                stats.oos_in_effect += len(active_oos)
+            except SeedError as exc:
+                stats.oos_pages_unchecked += 1
+                logger.warning("OOS check unavailable for this page (%s); stored census-only.", exc)
+        prepared, skipped, enriched = prepare_batch(
+            rows, existing, fetched_at=now, active_oos=active_oos
+        )
         stats.skipped += skipped
         stats.preserved_supplemental += enriched
         if not dry_run and db is not None:
@@ -307,10 +365,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-retries", type=int, default=5, help="attempts per page on 429/5xx/network errors")
     parser.add_argument("--db-path", default=None, help="SQLite file (default: DATABASE_PATH)")
     parser.add_argument("--dry-run", action="store_true", help="fetch and parse, but write nothing")
+    parser.add_argument(
+        "--skip-oos", action="store_true",
+        help="do not check p2mt-9ige out-of-service orders (stored tiers become census-only)",
+    )
     return parser
 
 
-def main(argv: list[str] | None = None, *, fetcher: Fetcher | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    fetcher: Fetcher | None = None,
+    oos_fetcher: Fetcher | None = None,
+) -> int:
     args = build_arg_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.limit < 1 or args.limit > MAX_LIMIT:
@@ -344,9 +411,17 @@ def main(argv: list[str] | None = None, *, fetcher: Fetcher | None = None) -> in
     )
 
     own_fetcher = None
+    own_oos = None
     if fetcher is None:
         own_fetcher = SocrataCensusFetcher(settings, max_retries=args.max_retries)
         fetcher = own_fetcher
+        if oos_fetcher is None and not args.skip_oos:
+            own_oos = SocrataCensusFetcher(
+                settings, url=settings.socrata_oos_url, max_retries=args.max_retries
+            )
+            oos_fetcher = own_oos
+    if args.skip_oos:
+        oos_fetcher = None
     db = None if args.dry_run else Database(db_path)
     try:
         stats = seed(
@@ -359,6 +434,7 @@ def main(argv: list[str] | None = None, *, fetcher: Fetcher | None = None) -> in
             start_after=args.start_after,
             dry_run=args.dry_run,
             pause_seconds=max(0.0, args.pause),
+            oos_fetch=oos_fetcher,
         )
     except SeedError as exc:
         logger.error("Seeding stopped: %s", exc)
@@ -366,14 +442,17 @@ def main(argv: list[str] | None = None, *, fetcher: Fetcher | None = None) -> in
     finally:
         if own_fetcher is not None:
             own_fetcher.close()
+        if own_oos is not None:
+            own_oos.close()
         if db is not None:
             db.close()
 
     logger.info(
         "Done: %d pages, %d fetched, %d upserted, %d skipped, %d kept enrichment, "
-        "last USDOT %d, %.1fs, peak RSS %s MB.",
+        "%d under an OOS order, %d pages without OOS check, last USDOT %d, %.1fs, peak RSS %s MB.",
         stats.pages, stats.fetched, stats.upserted, stats.skipped,
-        stats.preserved_supplemental, stats.last_dot, stats.elapsed_seconds,
+        stats.preserved_supplemental, stats.oos_in_effect, stats.oos_pages_unchecked,
+        stats.last_dot, stats.elapsed_seconds,
         _peak_rss_mb(),
     )
     return 0

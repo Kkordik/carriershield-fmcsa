@@ -32,7 +32,10 @@ class CarrierProfile(BaseModel):
     legal_name: str
     dba_name: str | None = None
     status_code: str = ""
+    # Never "Active" while a federal out-of-service order is in effect; the raw census
+    # USDOT status is kept in status_code / usdot_status_label.
     status_label: str = "Unknown"
+    usdot_status_label: str = "Unknown"
     carrier_operation: str | None = None
     carrier_operation_label: str | None = None
     classdef: str | None = None
@@ -161,12 +164,95 @@ class CrashSummary(BaseModel):
     recent: list[CrashRecord] = Field(default_factory=list)
 
 
+class OutOfServiceOrder(BaseModel):
+    """One FMCSA out-of-service order from p2mt-9ige (one order per row)."""
+
+    oos_date: str | None = None
+    reason: str = "Reason not listed"
+    rescind_date: str | None = None
+    # True while the order has no rescind date: FMCSA has not lifted it.
+    in_effect: bool = True
+    # p2mt-9ige STATUS is the USDOT number's status, not the order's.
+    usdot_status: str | None = None
+
+
+class OutOfServiceSummary(BaseModel):
+    status: DatasetStatus = "not_queried"
+    dataset: str = "p2mt-9ige"
+    # Any unrescinded order => the carrier is under a federal out-of-service order.
+    in_effect: bool = False
+    active_orders: int = 0
+    rescinded_orders: int = 0
+    latest_active_date: str | None = None
+    latest_active_reason: str | None = None
+    latest_rescind_date: str | None = None
+    truncated: bool = False
+    orders: list[OutOfServiceOrder] = Field(default_factory=list)
+
+
+AuthorityState = Literal["ACTIVE", "PENDING", "INACTIVE", "NONE_ON_FILE", "UNKNOWN"]
+
+
+class OperatingAuthority(BaseModel):
+    """One operating authority (OA) row from the Motus carrier file inys-ebih."""
+
+    docket_number: str | None = None
+    authority_type: str = "Operating authority"
+    category: Literal["carrier", "broker", "freight_forwarder", "other"] = "other"
+    status: str = "Unknown"
+    bipd_required_usd: int | None = None
+    bipd_on_file_usd: int | None = None
+
+
+class AuthoritySummary(BaseModel):
+    status: DatasetStatus = "not_queried"
+    dataset: str = "inys-ebih"
+    # Rollup over every OA for the USDOT. NONE_ON_FILE: the dataset answered but
+    # lists no authority (it covers only part of carriers, so that is not "inactive").
+    overall: AuthorityState = "UNKNOWN"
+    carrier_authority: AuthorityState = "UNKNOWN"
+    broker_authority: AuthorityState = "UNKNOWN"
+    active_count: int = 0
+    pending_count: int = 0
+    inactive_count: int = 0
+    authorities: list[OperatingAuthority] = Field(default_factory=list)
+
+
+class OperatingStatus(BaseModel):
+    """What a broker should read as the carrier's status, combining every source.
+
+    The census USDOT status alone is never shown as "Active" when a federal
+    out-of-service order is in effect or every operating authority is inactive.
+    """
+
+    code: Literal[
+        "OUT_OF_SERVICE",
+        "USDOT_INACTIVE",
+        "AUTHORITY_INACTIVE",
+        "AUTHORITY_PENDING",
+        "ACTIVE",
+        "ACTIVE_UNVERIFIED",
+    ]
+    label: str
+    tone: Literal["critical", "high", "moderate", "low", "info"]
+    detail: str
+    usdot_status_label: str
+    out_of_service_checked: bool = False
+    authority_checked: bool = False
+
+
 class SupplementalData(BaseModel):
-    """Cached bundle of the three supplemental datasets for one USDOT number."""
+    """Cached bundle of the supplemental datasets for one USDOT number.
+
+    ``out_of_service`` and ``authority`` were added later; cache rows written before
+    them load with ``not_queried`` defaults and are re-hydrated on the next view.
+    """
 
     insurance: InsuranceSummary = Field(default_factory=InsuranceSummary)
     revocations: RevocationSummary = Field(default_factory=RevocationSummary)
     crashes: CrashSummary = Field(default_factory=CrashSummary)
+    out_of_service: OutOfServiceSummary = Field(default_factory=OutOfServiceSummary)
+    authority: AuthoritySummary = Field(default_factory=AuthoritySummary)
     fetched_at: float | None = None
 
 
@@ -175,6 +261,8 @@ class DatasetFetchStatus(BaseModel):
     insurance: DatasetStatus = "not_queried"
     revocations: DatasetStatus = "not_queried"
     crashes: DatasetStatus = "not_queried"
+    out_of_service: DatasetStatus = "not_queried"
+    authority: DatasetStatus = "not_queried"
 
 
 class CarrierResponse(BaseModel):
@@ -188,6 +276,9 @@ class CarrierResponse(BaseModel):
     insurance: InsuranceSummary = Field(default_factory=InsuranceSummary)
     revocations: RevocationSummary = Field(default_factory=RevocationSummary)
     crashes: CrashSummary = Field(default_factory=CrashSummary)
+    out_of_service: OutOfServiceSummary = Field(default_factory=OutOfServiceSummary)
+    authority: AuthoritySummary = Field(default_factory=AuthoritySummary)
+    operating_status: OperatingStatus | None = None
     datasets: DatasetFetchStatus = Field(default_factory=DatasetFetchStatus)
     supplemental_fetched_at: str | None = None
 
@@ -205,6 +296,11 @@ class SearchResultItem(BaseModel):
     add_date: str | None = None
     risk_score: int
     risk_level: Literal["LOW", "MODERATE", "HIGH", "CRITICAL"]
+    # None = the p2mt-9ige check did not answer for this result (not "no order").
+    out_of_service: bool | None = None
+    out_of_service_date: str | None = None
+    authority_status: AuthorityState = "UNKNOWN"
+    operating_status_label: str | None = None
 
 
 class SearchResponse(BaseModel):

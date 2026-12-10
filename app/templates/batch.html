@@ -106,9 +106,10 @@
               <td data-csv="{{ item.carrier.legal_name }}">
                 <a href="/carrier/{{ item.carrier.dot_number }}"><strong>{{ item.carrier.legal_name }}</strong></a>
               </td>
-              <td data-csv="{{ item.carrier.status_label }}">
-                <span class="badge {% if item.carrier.status_code == 'A' %}badge-active{% else %}badge-inactive{% endif %}">
-                  {{ item.carrier.status_label }}
+              {% set op = item.operating_status %}
+              <td data-csv="{{ op.label if op else item.carrier.status_label }}">
+                <span class="badge {% if op and op.code == 'ACTIVE' %}badge-active{% elif op and op.code == 'ACTIVE_UNVERIFIED' %}badge-moderate{% else %}badge-inactive{% endif %}" data-operating-status="{{ op.code if op else '' }}">
+                  {{ op.label if op else item.carrier.status_label }}
                 </span>
               </td>
               <td class="mono" data-csv="{{ item.carrier.phy_state or '' }}">{{ item.carrier.phy_state or "—" }}</td>

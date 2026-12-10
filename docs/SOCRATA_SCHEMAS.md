@@ -9,6 +9,8 @@ metadata. The census dataset (`az4n-8mr2`) is unchanged and remains the primary 
 | `c5y8-a4uz` | Motus Insur – All With History | 192,768 | `usdot_number` | Insurance panel + insurance rules |
 | `wb4f-neki` | Motus RevokeSuspend – All With History | 58,708 | `usdot_number` | Revocations panel + authority rules |
 | `aayw-vxb3` | Crash File | 5,039,256 | `dot_number` | 24-month crash panel + crash rules |
+| `p2mt-9ige` | OUT OF SERVICE ORDERS | 407,134 (2026-12-10) | `dot_number` | OOS panel, forced CRITICAL, operating status |
+| `inys-ebih` | Motus Carrier – All With History | 223,072 (2026-12-10) | `usdot_number` | Operating-authority panel + authority rules |
 
 ## Shared facts
 
@@ -170,3 +172,80 @@ as 8 digits. The USDOT value always travels as a bound equality parameter.
 - Batch screening (`/api/v1/batch`, `/batch`) reuses fresh cached enrichment but does not fetch
   it (that would be up to 80 extra Socrata calls per batch). Uncached carriers report
   `not_queried`.
+
+## `p2mt-9ige` — Federal out-of-service orders (verified 2026-12-10, T-033)
+
+Columns (all `text`): `dot_number`, `legal_name`, `dba_name`, `oos_date`, `oos_reason`,
+`status`, `rescind_date`. Data dictionary: *OOS Data Dictionary (Rev03) 2025-01-24*,
+attached to the dataset. One OOS order per row.
+
+- **Dates are ISO `YYYY-MM-DD`** (unlike the Motus datasets). `oos_date` runs 1995-01-30 to
+  the current day; `rescind_date` is **absent from the JSON** while the order is in effect.
+- **`status` is the USDOT number's status (ACTIVE / INACTIVE / PENDING), not the order's.** The
+  dictionary says so explicitly ("an entity could be placed OOS and still have an active USDOT
+  number"), and it is a snapshot that drifts from the census (`INACTIVE` rows whose census
+  `status_code` is `A` exist). CarrierShield never uses it to decide whether an order is active.
+- **Active (unrescinded) rule: `rescind_date IS NULL`.** Live counts on 2026-12-10:
+
+  | `status` | no rescind date | rescinded |
+  |---|---:|---:|
+  | ACTIVE | 15,752 | 77,449 |
+  | INACTIVE | 215,067 | 98,861 |
+  | PENDING | 3 | 2 |
+
+- Reasons (`oos_reason`): `New Entrant Revoked - Refusal of Audit/No Contact` (≈318K),
+  `New Entrant Revoked - Failure of Safety Audit`, `90 day failure to pay fine`,
+  `Unsatisfactory = Unfit`, `New Entrant Revoked - Expedited Actions`, `Denial of Access`,
+  `Intrastate Out of Service`, `Imminent Hazard`, `Operating Without Authority - 49 USC 13902(e)(1)`,
+  `Generic/Other`.
+- A USDOT can hold up to 14 orders (2070351). The parser keeps orders in effect first, newest
+  first, and deduplicates identical rows. 3 rows have `rescind_date < oos_date`; any rescind
+  value (even unparseable) counts as rescinded.
+- Benchmark USDOTs 3919006 (order 2026-07-05) and 4398351 (2026-05-22) both have unrescinded
+  `New Entrant Revoked - Refusal of Audit/No Contact` orders with census status `A`.
+
+```
+GET /resource/p2mt-9ige.json?dot_number=3919006&$order=oos_date DESC&$limit=100
+# batch / search: one bulk query, values validated digits only and quoted (text column)
+GET /resource/p2mt-9ige.json?$where=dot_number in ('3919006','4398351')&$order=dot_number, oos_date DESC&$limit=2000
+```
+
+## `inys-ebih` — Operating authority (Motus Carrier – All With History)
+
+Columns used: `docket_number`, `usdot_number`, `op_auth_type`, `op_auth_status`,
+`min_cov_amount`, `bipd_file` (the last two are `number`, returned as
+`"750000.000000000000000000"`: **whole dollars**, although the Motus dictionary says
+"in thousands"; only 1 row has 0 < `bipd_file` < 10,000).
+
+- One row per operating authority (OA). A USDOT can hold several dockets and OAs (THE PASHA
+  GROUP 2216004 has 8). `op_auth_status`: Active 168,008 · Pending 24,828 · Inactive 23,882 ·
+  Withdrawn 6,354.
+- `op_auth_type` values include Motor Carrier of Property / Household Goods / Passengers,
+  Broker of Property / Household Goods, Freight Forwarder, Mexico-domiciled and Enterprise
+  carriers. CarrierShield groups them into `carrier`, `broker`, `freight_forwarder`, `other`.
+- **Rollup:** any Active → `ACTIVE`; else any Pending → `PENDING`; else (Inactive / Withdrawn)
+  → `INACTIVE`; no row → `NONE_ON_FILE`.
+- **Coverage is partial** (the benchmark found rows for 35 of 88 sampled for-hire carriers; the
+  two benchmark OOS USDOTs above have none). No row is reported as "not listed" and never
+  scored. Census `docket1_status_code` stays `A` after authority is revoked (benchmark: all 14
+  cancelled-insurance carriers were census `A` but Motus Inactive/Pending), so it is not used
+  as authority status.
+
+```
+GET /resource/inys-ebih.json?usdot_number=3629122&$limit=50
+```
+
+### Scoring and status (T-033)
+
+- `FMCSA_OUT_OF_SERVICE_ORDER` +85, critical, voids credits, score floor 85 → always CRITICAL.
+- `OOS_ORDER_RESCINDED` 0, info: rescinded orders shown as history only.
+- `OPERATING_AUTHORITY_INACTIVE` +45 / `OPERATING_AUTHORITY_PENDING` +45 for for-hire carriers
+  and brokers with at least one OA row, both voiding credits.
+- `operating_status` (API + carrier page + batch + search) is `OUT_OF_SERVICE` before anything
+  else, then `USDOT_INACTIVE`, `AUTHORITY_INACTIVE`, `AUTHORITY_PENDING`, `ACTIVE_UNVERIFIED`
+  (OOS dataset did not answer), `ACTIVE`. `carrier.status_label` reads
+  "Out of Service (federal order)" while an order is in effect; `carrier.status_code` and
+  `carrier.usdot_status_label` keep the raw census value.
+- Live check 2026-12-10: all 14 benchmark carriers with an unrescinded order came back
+  CRITICAL / `OUT_OF_SERVICE` (13 were LOW or MODERATE before); 40 random ordinary for-hire
+  and broker carriers from the same benchmark changed tier 0 times.

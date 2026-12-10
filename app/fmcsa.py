@@ -1,8 +1,10 @@
 """FMCSA Socrata Open Data API client with strict SoQL hardening and caching.
 
 Census dataset az4n-8mr2 is the primary record. Insurance (c5y8-a4uz), authority
-revocation/suspension orders (wb4f-neki) and crash reports (aayw-vxb3) are fetched in
-parallel as best-effort enrichment: any of them failing leaves the lookup intact.
+revocation/suspension orders (wb4f-neki), crash reports (aayw-vxb3), federal
+out-of-service orders (p2mt-9ige) and operating authority (inys-ebih) are fetched in
+parallel as best-effort enrichment: any of them failing leaves the lookup intact and is
+reported as unavailable, never as "clear".
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.db import CachedCarrier, Database
 from app.models import (
+    AuthoritySummary,
     CarrierProfile,
     CarrierResponse,
     CrashRecord,
@@ -29,6 +32,10 @@ from app.models import (
     DatasetFetchStatus,
     InsuranceFiling,
     InsuranceSummary,
+    OperatingAuthority,
+    OperatingStatus,
+    OutOfServiceOrder,
+    OutOfServiceSummary,
     RevocationOrder,
     RevocationSummary,
     SearchResultItem,
@@ -323,6 +330,7 @@ def normalize_carrier(raw: dict[str, Any], *, as_of: date | None = None) -> Carr
         dba_name=dba_name,
         status_code=status_code,
         status_label=status_label,
+        usdot_status_label=status_label,
         carrier_operation=op_upper,
         carrier_operation_label=op_label,
         classdef=_clean_str(raw.get("classdef")),
@@ -372,6 +380,13 @@ CRASH_GROUP_LIMIT = 500
 CRASH_WINDOW_MONTHS = 24
 MAX_FILINGS_KEPT = 60
 MAX_ORDERS_KEPT = 40
+OOS_ROW_LIMIT = 100
+OOS_ORDERS_KEPT = 25
+AUTHORITY_ROW_LIMIT = 50
+AUTHORITY_KEPT = 20
+# Bulk (batch / search) lookups: at most 50 USDOTs per IN list.
+BULK_ROW_LIMIT = 2000
+BULK_MAX_DOTS = 50
 
 INS_FORM_LABELS: dict[str, str] = {
     "BMC-91": "BIPD liability insurance",
@@ -639,6 +654,216 @@ def parse_crash_rows(
     )
 
 
+def parse_oos_rows(
+    rows: list[dict[str, Any]],
+    dot_number: str,
+    *,
+    truncated: bool = False,
+) -> OutOfServiceSummary:
+    """Normalize p2mt-9ige rows (one order per row).
+
+    An order is in effect while ``rescind_date`` is empty. The dataset's ``status``
+    column is the USDOT number's status (data dictionary Rev03), not the order's, so it
+    never decides whether an order is active.
+    """
+    seen: set[tuple[Any, ...]] = set()
+    orders: list[OutOfServiceOrder] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_dot = _normalize_dot_text(row.get("dot_number"))
+        if row_dot and row_dot != dot_number:
+            continue
+        rescind_raw = _clean_str(row.get("rescind_date"))
+        rescind_iso = _format_iso_date(rescind_raw)
+        order = OutOfServiceOrder(
+            oos_date=_format_iso_date(row.get("oos_date")),
+            reason=_clean_str(row.get("oos_reason")) or "Reason not listed",
+            rescind_date=rescind_iso,
+            # Any non-empty rescind value means FMCSA lifted the order, even if unparseable.
+            in_effect=rescind_raw is None,
+            usdot_status=(_clean_str(row.get("status")) or "").upper() or None,
+        )
+        key = (order.oos_date, order.reason, order.rescind_date, order.in_effect)
+        if key in seen:
+            continue
+        seen.add(key)
+        orders.append(order)
+
+    # Active orders first, newest first inside each group.
+    orders.sort(key=lambda o: (o.in_effect, o.oos_date or ""), reverse=True)
+    active = [o for o in orders if o.in_effect]
+    rescinded = [o for o in orders if not o.in_effect]
+    rescind_dates = [o.rescind_date for o in rescinded if o.rescind_date]
+    return OutOfServiceSummary(
+        status="ok",
+        in_effect=bool(active),
+        active_orders=len(active),
+        rescinded_orders=len(rescinded),
+        latest_active_date=active[0].oos_date if active else None,
+        latest_active_reason=active[0].reason if active else None,
+        latest_rescind_date=max(rescind_dates) if rescind_dates else None,
+        truncated=truncated or len(orders) > OOS_ORDERS_KEPT,
+        orders=orders[:OOS_ORDERS_KEPT],
+    )
+
+
+def _authority_category(authority_type: str) -> str:
+    text = authority_type.lower()
+    if "broker" in text:
+        return "broker"
+    if "freight forwarder" in text:
+        return "freight_forwarder"
+    if "motor carrier" in text or "temporary authority" in text:
+        return "carrier"
+    return "other"
+
+
+def _rollup_authority(statuses: list[str]) -> str:
+    if not statuses:
+        return "NONE_ON_FILE"
+    upper = {s.upper() for s in statuses}
+    if "ACTIVE" in upper:
+        return "ACTIVE"
+    if "PENDING" in upper:
+        return "PENDING"
+    return "INACTIVE"
+
+
+def parse_authority_rows(rows: list[dict[str, Any]], dot_number: str) -> AuthoritySummary:
+    """Normalize inys-ebih (Motus Carrier, all with history) rows: one row per OA.
+
+    Census docket status is not authority status (it stays ``A`` after authority is
+    revoked), so this dataset is the only authority source. No row means the carrier is
+    not in the file, which covers only part of carriers: reported as NONE_ON_FILE.
+    """
+    seen: set[tuple[Any, ...]] = set()
+    authorities: list[OperatingAuthority] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_dot = _normalize_dot_text(row.get("usdot_number"))
+        if row_dot and row_dot != dot_number:
+            continue
+        auth_type = _clean_str(row.get("op_auth_type")) or "Operating authority"
+        status = (_clean_str(row.get("op_auth_status")) or "Unknown").title()
+        item = OperatingAuthority(
+            docket_number=_clean_str(row.get("docket_number")),
+            authority_type=auth_type,
+            category=_authority_category(auth_type),
+            status=status,
+            # Live values are whole dollars ("750000.000000"), despite the dictionary.
+            bipd_required_usd=_money(row.get("min_cov_amount")),
+            bipd_on_file_usd=_money(row.get("bipd_file")),
+        )
+        key = (item.docket_number, item.authority_type, item.status)
+        if key in seen:
+            continue
+        seen.add(key)
+        authorities.append(item)
+
+    order = {"Active": 0, "Pending": 1, "Inactive": 2, "Withdrawn": 3}
+    authorities.sort(key=lambda a: (order.get(a.status, 4), a.category, a.docket_number or ""))
+    statuses = [a.status for a in authorities]
+    return AuthoritySummary(
+        status="ok",
+        overall=_rollup_authority(statuses),
+        carrier_authority=_rollup_authority(
+            [a.status for a in authorities if a.category == "carrier"]
+        ),
+        broker_authority=_rollup_authority(
+            [a.status for a in authorities if a.category == "broker"]
+        ),
+        active_count=sum(1 for s_ in statuses if s_ == "Active"),
+        pending_count=sum(1 for s_ in statuses if s_ == "Pending"),
+        inactive_count=sum(1 for s_ in statuses if s_ in {"Inactive", "Withdrawn"}),
+        authorities=authorities[:AUTHORITY_KEPT],
+    )
+
+
+def derive_operating_status(
+    profile: CarrierProfile,
+    oos: OutOfServiceSummary,
+    authority: AuthoritySummary,
+) -> OperatingStatus:
+    """One broker-facing status that never says "Active" over an OOS order."""
+    usdot_label = profile.usdot_status_label
+    common = {
+        "usdot_status_label": usdot_label,
+        "out_of_service_checked": oos.status == "ok",
+        "authority_checked": authority.status == "ok",
+    }
+    if oos.status == "ok" and oos.in_effect:
+        return OperatingStatus(
+            code="OUT_OF_SERVICE",
+            label="Out of Service",
+            tone="critical",
+            detail=(
+                f"Federal out-of-service order issued {oos.latest_active_date or 'on an unlisted date'}"
+                f" ({oos.latest_active_reason or 'reason not listed'}), not rescinded. "
+                f"USDOT status reads {usdot_label}, which does not mean the carrier may operate."
+            ),
+            **common,
+        )
+    if profile.status_code != "A":
+        return OperatingStatus(
+            code="USDOT_INACTIVE",
+            label=f"USDOT {usdot_label}",
+            tone="critical",
+            detail=f"FMCSA census USDOT status is {usdot_label} ({profile.status_code or 'missing'}).",
+            **common,
+        )
+    if authority.status == "ok" and authority.overall == "INACTIVE":
+        return OperatingStatus(
+            code="AUTHORITY_INACTIVE",
+            label="Authority Inactive",
+            tone="critical",
+            detail="USDOT is active, but every operating authority on file is inactive or withdrawn.",
+            **common,
+        )
+    if authority.status == "ok" and authority.overall == "PENDING":
+        return OperatingStatus(
+            code="AUTHORITY_PENDING",
+            label="Authority Pending",
+            tone="high",
+            detail="USDOT is active; operating authority is pending and not yet granted.",
+            **common,
+        )
+    if oos.status != "ok":
+        return OperatingStatus(
+            code="ACTIVE_UNVERIFIED",
+            label="USDOT Active · OOS not checked",
+            tone="moderate",
+            detail=(
+                "USDOT is active, but FMCSA out-of-service orders (p2mt-9ige) could not be "
+                "checked for this record. Verify before tendering."
+            ),
+            **common,
+        )
+    if authority.status == "ok" and authority.overall == "ACTIVE":
+        detail = "USDOT active, no out-of-service order, operating authority active."
+    elif authority.status == "ok":
+        detail = (
+            "USDOT active and no out-of-service order. No operating-authority row in "
+            "inys-ebih, which lists only part of carriers: verify authority in FMCSA L&I."
+        )
+    else:
+        detail = (
+            "USDOT active and no out-of-service order. Operating authority could not be "
+            "checked: verify it in FMCSA L&I."
+        )
+    return OperatingStatus(code="ACTIVE", label="Active", tone="low", detail=detail, **common)
+
+
+SUPPLEMENTAL_NAMES: tuple[str, ...] = (
+    "insurance",
+    "revocations",
+    "crashes",
+    "out_of_service",
+    "authority",
+)
+
+
 def merge_supplemental(
     previous: SupplementalData | None,
     fresh: SupplementalData,
@@ -647,7 +872,7 @@ def merge_supplemental(
     if previous is None:
         return fresh
     merged = fresh.model_copy(deep=True)
-    for name in ("insurance", "revocations", "crashes"):
+    for name in SUPPLEMENTAL_NAMES:
         new_part = getattr(fresh, name)
         old_part = getattr(previous, name)
         if new_part.status != "ok" and old_part.status == "ok":
@@ -690,8 +915,13 @@ def build_carrier_response(
         insurance=supp.insurance,
         revocations=supp.revocations,
         crashes=crashes,
+        out_of_service=supp.out_of_service,
+        authority=supp.authority,
         as_of=as_of,
     )
+    operating = derive_operating_status(profile, supp.out_of_service, supp.authority)
+    if operating.code == "OUT_OF_SERVICE":
+        profile = profile.model_copy(update={"status_label": "Out of Service (federal order)"})
     fetched_iso = (
         datetime.fromtimestamp(fetched_at, tz=timezone.utc).isoformat()
         if fetched_at is not None
@@ -711,10 +941,15 @@ def build_carrier_response(
         insurance=supp.insurance,
         revocations=supp.revocations,
         crashes=crashes,
+        out_of_service=supp.out_of_service,
+        authority=supp.authority,
+        operating_status=operating,
         datasets=DatasetFetchStatus(
             insurance=supp.insurance.status,
             revocations=supp.revocations.status,
             crashes=supp.crashes.status,
+            out_of_service=supp.out_of_service.status,
+            authority=supp.authority.status,
         ),
         supplemental_fetched_at=supp_iso,
     )
@@ -824,10 +1059,26 @@ class FMCSAClient:
         *,
         supplemental: SupplementalData | None = None,
     ) -> tuple[CarrierResponse, float]:
-        """Cache a census row. Without ``supplemental`` any cached enrichment is kept."""
+        """Cache a census row. Without ``supplemental`` any cached enrichment is kept.
+
+        The stored risk tier is computed with that cached enrichment too, so search
+        warming never rewrites an out-of-service carrier's stored tier to a census-only one.
+        """
         now = time.time()
-        resp = build_carrier_response(
-            raw, cached=False, stale=False, fetched_at=now, supplemental=supplemental
+        risk_supp = supplemental
+        if risk_supp is None:
+            dot = _normalize_dot_text(raw.get("dot_number"))
+            if dot:
+                risk_supp = load_supplemental(self.db.get_supplemental_bulk([dot]).get(dot))
+        stored = build_carrier_response(
+            raw, cached=False, stale=False, fetched_at=now, supplemental=risk_supp
+        )
+        resp = (
+            stored
+            if risk_supp is supplemental
+            else build_carrier_response(
+                raw, cached=False, stale=False, fetched_at=now, supplemental=supplemental
+            )
         )
         fetched_at = self.db.upsert_carrier_cache(
             dot_number=resp.carrier.dot_number,
@@ -836,8 +1087,8 @@ class FMCSAClient:
             dba_name=resp.carrier.dba_name or "",
             phy_state=resp.carrier.phy_state or "",
             status_code=resp.carrier.status_code,
-            risk_score=resp.risk.score,
-            risk_level=resp.risk.level,
+            risk_score=stored.risk.score,
+            risk_level=stored.risk.level,
             fetched_at=now,
             supplemental=supplemental.model_dump(mode="json") if supplemental else None,
             supplemental_fetched_at=supplemental.fetched_at if supplemental else None,
@@ -925,23 +1176,117 @@ class FMCSAClient:
             groups, recent, dot_number, window_start=window_start, window_end=today
         )
 
+    async def _fetch_out_of_service(self, dot_number: str) -> OutOfServiceSummary:
+        # p2mt-9ige stores dot_number as unpadded text; bound equality parameter.
+        rows = await self._get_supplemental_rows(
+            self.settings.socrata_oos_url,
+            {
+                "dot_number": dot_number,
+                "$order": "oos_date DESC",
+                "$limit": str(OOS_ROW_LIMIT),
+            },
+        )
+        return parse_oos_rows(rows, dot_number, truncated=len(rows) >= OOS_ROW_LIMIT)
+
+    async def _fetch_authority(self, dot_number: str) -> AuthoritySummary:
+        rows = await self._get_supplemental_rows(
+            self.settings.socrata_authority_url,
+            {"usdot_number": dot_number, "$limit": str(AUTHORITY_ROW_LIMIT)},
+        )
+        return parse_authority_rows(rows, dot_number)
+
+    async def _fetch_bulk(
+        self,
+        url: str,
+        dot_field: str,
+        dots: list[str],
+        extra: dict[str, str] | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """One IN-list query for up to BULK_MAX_DOTS validated USDOTs, grouped by USDOT."""
+        if not dots:
+            return {}
+        # Every value went through validate_dot_number (ASCII digits only), so the
+        # quoted literal list cannot carry SoQL syntax.
+        safe = [validate_dot_number(d) for d in dots[:BULK_MAX_DOTS]]
+        in_list = ",".join(f"'{d}'" for d in safe)
+        params = {
+            "$where": f"{dot_field} in ({in_list})",
+            "$limit": str(BULK_ROW_LIMIT),
+        }
+        params.update(extra or {})
+        rows = await self._get_supplemental_rows(url, params)
+        if len(rows) >= BULK_ROW_LIMIT:
+            raise SupplementalUnavailableError("bulk result truncated")
+        grouped: dict[str, list[dict[str, Any]]] = {d: [] for d in safe}
+        for row in rows:
+            key = _normalize_dot_text(row.get(dot_field))
+            if key in grouped:
+                grouped[key].append(row)
+        return grouped
+
+    async def fetch_status_bulk(
+        self, dots: list[str]
+    ) -> tuple[dict[str, OutOfServiceSummary], dict[str, AuthoritySummary]]:
+        """OOS orders + operating authority for many USDOTs (batch and search).
+
+        Two concurrent queries, each bounded like a supplemental request. A failure
+        leaves those USDOTs out of the map, so callers report them as unavailable.
+        """
+        if not dots or not self.settings.supplemental_enabled:
+            return {}, {}
+        budget = max(0.5, self.settings.supplemental_timeout_seconds) + 1.0
+        oos_res, auth_res = await asyncio.gather(
+            asyncio.wait_for(
+                self._fetch_bulk(
+                    self.settings.socrata_oos_url,
+                    "dot_number",
+                    dots,
+                    {"$order": "dot_number, oos_date DESC"},
+                ),
+                budget,
+            ),
+            asyncio.wait_for(
+                self._fetch_bulk(self.settings.socrata_authority_url, "usdot_number", dots),
+                budget,
+            ),
+            return_exceptions=True,
+        )
+        oos_map: dict[str, OutOfServiceSummary] = {}
+        auth_map: dict[str, AuthoritySummary] = {}
+        for name, result in (("out_of_service", oos_res), ("authority", auth_res)):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, BaseException):
+                logger.warning(
+                    "Bulk FMCSA dataset '%s' unavailable for %s USDOTs: %s",
+                    name,
+                    len(dots),
+                    type(result).__name__,
+                )
+        if isinstance(oos_res, dict):
+            oos_map = {d: parse_oos_rows(rows, d) for d, rows in oos_res.items()}
+        if isinstance(auth_res, dict):
+            auth_map = {d: parse_authority_rows(rows, d) for d, rows in auth_res.items()}
+        return oos_map, auth_map
+
     async def fetch_supplemental(
         self,
         raw_dot: str,
         *,
         as_of: date | None = None,
     ) -> SupplementalData:
-        """Fetch insurance, revocations and crashes concurrently. Never raises for upstream errors."""
+        """Fetch every supplemental dataset concurrently. Never raises for upstream errors."""
         dot_number = validate_dot_number(raw_dot)
         if not self.settings.supplemental_enabled:
             return SupplementalData()
         today = as_of or date.today()
         budget = max(0.5, self.settings.supplemental_timeout_seconds) + 1.0
-        names = ("insurance", "revocations", "crashes")
         results = await asyncio.gather(
             asyncio.wait_for(self._fetch_insurance(dot_number), budget),
             asyncio.wait_for(self._fetch_revocations(dot_number), budget),
             asyncio.wait_for(self._fetch_crashes(dot_number, today), budget),
+            asyncio.wait_for(self._fetch_out_of_service(dot_number), budget),
+            asyncio.wait_for(self._fetch_authority(dot_number), budget),
             return_exceptions=True,
         )
         parts: dict[str, Any] = {}
@@ -949,8 +1294,10 @@ class FMCSAClient:
             "insurance": InsuranceSummary,
             "revocations": RevocationSummary,
             "crashes": CrashSummary,
+            "out_of_service": OutOfServiceSummary,
+            "authority": AuthoritySummary,
         }
-        for name, result in zip(names, results):
+        for name, result in zip(SUPPLEMENTAL_NAMES, results):
             if isinstance(result, BaseException):
                 if isinstance(result, asyncio.CancelledError):
                     raise result
@@ -974,7 +1321,7 @@ class FMCSAClient:
         age = time.time() - supp.fetched_at
         if age > self._ttl_seconds:
             return True
-        statuses = (supp.insurance.status, supp.revocations.status, supp.crashes.status)
+        statuses = tuple(getattr(supp, name).status for name in SUPPLEMENTAL_NAMES)
         if "not_queried" in statuses:
             return True
         return "unavailable" in statuses and age > max(
@@ -1078,7 +1425,16 @@ class FMCSAClient:
         )
         missing = [d for d in ordered_dots if d not in cached_map]
 
-        fetched_map: dict[str, CarrierResponse] = {}
+        # dot -> (raw census row, cached, stale, fetched_at, enrichment)
+        entries: dict[str, tuple[dict[str, Any], bool, bool, float | None, SupplementalData | None]] = {}
+        for dot, entry in cached_map.items():
+            entries[dot] = (
+                entry.raw_record,
+                True,
+                False,
+                entry.fetched_at,
+                self._cached_supplemental_if_fresh(entry),
+            )
         if missing:
             # All items in `missing` are strictly validated digits-only integers
             in_list = ",".join(missing)
@@ -1095,36 +1451,48 @@ class FMCSAClient:
                     )
                     if entry is None:
                         raise
-                    fetched_map[dot] = build_carrier_response(
-                        entry.raw_record,
-                        cached=True,
-                        stale=True,
-                        fetched_at=entry.fetched_at,
-                    )
+                    entries[dot] = (entry.raw_record, True, True, entry.fetched_at, None)
                 rows = []
             for row in rows:
-                resp, _ = self._store_record(row)
-                fetched_map[resp.carrier.dot_number] = resp
+                resp, fetched_at = self._store_record(row)
+                entries[resp.carrier.dot_number] = (row, False, False, fetched_at, None)
+
+        # Federal OOS orders and operating authority are checked for every row that
+        # lacks a fresh answer: a cold batch must never show an OOS carrier as Active/LOW.
+        need_status = [
+            dot
+            for dot, (_, _, _, _, supp) in entries.items()
+            if supp is None
+            or supp.out_of_service.status != "ok"
+            or supp.authority.status != "ok"
+        ]
+        oos_map, auth_map = await self.fetch_status_bulk(need_status)
+        unavailable_oos = OutOfServiceSummary(status="unavailable")
+        unavailable_auth = AuthoritySummary(status="unavailable")
 
         results: list[CarrierResponse] = []
         not_found: list[str] = []
         for dot in ordered_dots:
-            if dot in cached_map:
-                entry = cached_map[dot]
-                results.append(
-                    build_carrier_response(
-                        entry.raw_record,
-                        cached=True,
-                        stale=False,
-                        fetched_at=entry.fetched_at,
-                        supplemental=self._cached_supplemental_if_fresh(entry),
-                    )
-                )
-            elif dot in fetched_map:
-                results.append(fetched_map[dot])
-            else:
+            if dot not in entries:
                 not_found.append(dot)
-
+                continue
+            raw, cached, stale, fetched_at, supp = entries[dot]
+            if dot in need_status:
+                base = supp.model_copy(deep=True) if supp is not None else SupplementalData()
+                if base.out_of_service.status != "ok":
+                    base.out_of_service = oos_map.get(dot, unavailable_oos)
+                if base.authority.status != "ok":
+                    base.authority = auth_map.get(dot, unavailable_auth)
+                supp = base
+            results.append(
+                build_carrier_response(
+                    raw,
+                    cached=cached,
+                    stale=stale,
+                    fetched_at=fetched_at,
+                    supplemental=supp,
+                )
+            )
         return results, not_found
 
     def _cached_supplemental_if_fresh(self, entry: CachedCarrier) -> SupplementalData | None:
@@ -1154,7 +1522,7 @@ class FMCSAClient:
             ttl_seconds=self._search_ttl_seconds,
         )
         if cached_rows is not None:
-            return [self._row_to_search_item(row) for row in cached_rows], True
+            return await self._search_items(cached_rows), True
 
         params = build_search_params(clean_q, clean_state, bounded_limit, mode="prefix")
         rows = await self._request_socrata(params)
@@ -1172,19 +1540,66 @@ class FMCSAClient:
                 self._store_record(row)
 
         self.db.upsert_search_cache(cache_key, rows, max_age_seconds=self._search_ttl_seconds)
-        items = [self._row_to_search_item(row) for row in rows]
-        return items, False
+        return await self._search_items(rows), False
+
+    async def _search_items(self, rows: list[dict[str, Any]]) -> list[SearchResultItem]:
+        """Attach OOS + authority status to search rows (cached answer first, then one bulk query)."""
+        dots: list[str] = []
+        for row in rows:
+            dot = _normalize_dot_text(row.get("dot_number"))
+            if dot and dot != "0" and dot not in dots and DOT_RE.match(dot):
+                dots.append(dot)
+        oos_map: dict[str, OutOfServiceSummary] = {}
+        auth_map: dict[str, AuthoritySummary] = {}
+        for dot, raw_supp in self.db.get_supplemental_bulk(dots).items():
+            supp = load_supplemental(raw_supp)
+            if supp is None or supp.fetched_at is None:
+                continue
+            if time.time() - supp.fetched_at > self._ttl_seconds:
+                continue
+            if supp.out_of_service.status == "ok":
+                oos_map[dot] = supp.out_of_service
+            if supp.authority.status == "ok":
+                auth_map[dot] = supp.authority
+        need = [d for d in dots if d not in oos_map or d not in auth_map]
+        if need:
+            bulk_oos, bulk_auth = await self.fetch_status_bulk(need)
+            for dot in need:
+                if dot not in oos_map and dot in bulk_oos:
+                    oos_map[dot] = bulk_oos[dot]
+                if dot not in auth_map and dot in bulk_auth:
+                    auth_map[dot] = bulk_auth[dot]
+        items: list[SearchResultItem] = []
+        for row in rows:
+            dot = _normalize_dot_text(row.get("dot_number"))
+            items.append(
+                self._row_to_search_item(row, oos=oos_map.get(dot), authority=auth_map.get(dot))
+            )
+        return items
 
     @staticmethod
-    def _row_to_search_item(raw: dict[str, Any]) -> SearchResultItem:
+    def _row_to_search_item(
+        raw: dict[str, Any],
+        *,
+        oos: OutOfServiceSummary | None = None,
+        authority: AuthoritySummary | None = None,
+    ) -> SearchResultItem:
         profile = normalize_carrier(raw)
-        risk = evaluate_carrier_risk(raw)
+        oos_s = oos or OutOfServiceSummary(status="unavailable")
+        auth_s = authority or AuthoritySummary(status="unavailable")
+        risk = evaluate_carrier_risk(raw, out_of_service=oos_s, authority=auth_s)
+        operating = derive_operating_status(profile, oos_s, auth_s)
+        status_label = (
+            "Out of Service (federal order)"
+            if operating.code == "OUT_OF_SERVICE"
+            else profile.status_label
+        )
         return SearchResultItem(
             dot_number=profile.dot_number,
             legal_name=profile.legal_name,
             dba_name=profile.dba_name,
             status_code=profile.status_code,
-            status_label=profile.status_label,
+            status_label=status_label,
             phy_city=profile.phy_city,
             phy_state=profile.phy_state,
             power_units=profile.power_units,
@@ -1192,4 +1607,8 @@ class FMCSAClient:
             add_date=profile.add_date,
             risk_score=risk.score,
             risk_level=risk.level,
+            out_of_service=oos_s.in_effect if oos_s.status == "ok" else None,
+            out_of_service_date=oos_s.latest_active_date if oos_s.status == "ok" else None,
+            authority_status=auth_s.overall if auth_s.status == "ok" else "UNKNOWN",
+            operating_status_label=operating.label,
         )

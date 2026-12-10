@@ -11,8 +11,10 @@ from datetime import date
 from typing import Any
 
 from app.models import (
+    AuthoritySummary,
     CrashSummary,
     InsuranceSummary,
+    OutOfServiceSummary,
     RevocationSummary,
     RiskAssessment,
     RiskFactor,
@@ -21,7 +23,8 @@ from app.models import (
 RISK_DISCLAIMER = (
     "CarrierShield risk scores are computed deterministically from public U.S. DOT / FMCSA "
     "registration records (dataset az4n-8mr2), supplemented where available by FMCSA insurance "
-    "filings (c5y8-a4uz), authority suspension orders (wb4f-neki) and crash reports (aayw-vxb3), "
+    "filings (c5y8-a4uz), authority suspension orders (wb4f-neki), crash reports (aayw-vxb3), "
+    "federal out-of-service orders (p2mt-9ige) and operating-authority records (inys-ebih), "
     "as an automated verification aid only. They do not "
     "constitute legal advice, a credit rating, insurance verification, or a definitive finding of "
     "fraud or double-brokering. Always verify active operating authority, BOC-3, and Certificate of "
@@ -133,14 +136,30 @@ CRASH_RATE_ABOVE_AVG = 15.0
 FATAL_RATE_FLAG = 1.0
 # Like an inactive status or Unsatisfactory rating, these mean the carrier is not
 # currently cleared to haul for-hire freight, so fleet/tenure credits must not offset them.
+# An unrescinded federal out-of-service order prohibits the carrier from operating
+# commercial motor vehicles, so it alone forces CRITICAL whatever else is on file.
+OOS_ORDER_CODE = "FMCSA_OUT_OF_SERVICE_ORDER"
+OOS_MIN_SCORE = 85
 CREDIT_VOIDING_CODES: frozenset[str] = frozenset(
-    {"BIPD_INSURANCE_CANCELLED", "BIPD_BELOW_FEDERAL_MINIMUM", "INVOLUNTARY_SUSPENSION_ACTIVE"}
+    {
+        "BIPD_INSURANCE_CANCELLED",
+        "BIPD_BELOW_FEDERAL_MINIMUM",
+        "INVOLUNTARY_SUSPENSION_ACTIVE",
+        OOS_ORDER_CODE,
+        "OPERATING_AUTHORITY_INACTIVE",
+        "OPERATING_AUTHORITY_PENDING",
+    }
 )
 
 
 def _is_for_hire(record: dict[str, Any]) -> bool:
     classdef = str(record.get("classdef") or "").upper()
     return "AUTHORIZED FOR HIRE" in classdef
+
+
+def _needs_operating_authority(record: dict[str, Any]) -> bool:
+    classdef = str(record.get("classdef") or "").upper()
+    return "AUTHORIZED FOR HIRE" in classdef or "BROKER" in classdef
 
 
 def _has_active_mc_docket(record: dict[str, Any]) -> bool:
@@ -380,6 +399,93 @@ def _revocation_factors(
     return factors
 
 
+def _oos_factors(oos: OutOfServiceSummary) -> list[RiskFactor]:
+    """Federal out-of-service order rules. Callers guarantee oos.status == 'ok'."""
+    factors: list[RiskFactor] = []
+    active = [o for o in oos.orders if o.in_effect]
+    if oos.in_effect or active:
+        active.sort(key=lambda o: o.oos_date or "", reverse=True)
+        latest = active[0] if active else None
+        date_txt = (latest.oos_date if latest else None) or oos.latest_active_date
+        reason = (latest.reason if latest else None) or oos.latest_active_reason or "reason not listed"
+        count = max(len(active), oos.active_orders, 1)
+        more = f" ({count} unrescinded orders on file)" if count > 1 else ""
+        factors.append(
+            RiskFactor(
+                code="FMCSA_OUT_OF_SERVICE_ORDER",
+                severity="critical",
+                points=85,  # == OOS_MIN_SCORE; credits are voided, so the score is >= 85
+                label="Federal Out-of-Service Order in Effect",
+                detail=(
+                    f"FMCSA out-of-service order issued {date_txt or 'on an unlisted date'} "
+                    f"for '{reason}'{more} has no rescind date in dataset p2mt-9ige. The carrier "
+                    "may not operate commercial motor vehicles until FMCSA rescinds it, whatever "
+                    "its USDOT status shows. Do not tender freight."
+                ),
+            )
+        )
+        return factors
+    rescinded = [o for o in oos.orders if not o.in_effect]
+    if rescinded:
+        rescinded.sort(key=lambda o: (o.rescind_date or "", o.oos_date or ""), reverse=True)
+        last = rescinded[0]
+        total = max(len(rescinded), oos.rescinded_orders)
+        factors.append(
+            RiskFactor(
+                code="OOS_ORDER_RESCINDED",
+                severity="info",
+                points=0,
+                label="Past Out-of-Service Order (Rescinded)",
+                detail=(
+                    f"{total} historical FMCSA out-of-service order"
+                    f"{'' if total == 1 else 's'} on file, all rescinded. Latest: issued "
+                    f"{last.oos_date or 'unlisted date'} for '{last.reason}', rescinded "
+                    f"{last.rescind_date or 'on an unlisted date'}. Shown as history, not scored."
+                ),
+            )
+        )
+    return factors
+
+
+def _authority_factors(record: dict[str, Any], authority: AuthoritySummary) -> list[RiskFactor]:
+    """Operating-authority rules. Callers guarantee authority.status == 'ok'."""
+    if not _needs_operating_authority(record) or not authority.authorities:
+        # No row is not proof of anything: inys-ebih covers only part of carriers.
+        return []
+    listed = "; ".join(
+        f"{a.docket_number or 'no docket'} {a.authority_type}: {a.status}"
+        for a in authority.authorities[:4]
+    )
+    if authority.overall == "INACTIVE":
+        return [
+            RiskFactor(
+                code="OPERATING_AUTHORITY_INACTIVE",
+                severity="critical",
+                points=45,
+                label="No Active Operating Authority",
+                detail=(
+                    "Every operating authority on file in FMCSA dataset inys-ebih is inactive "
+                    f"or withdrawn ({listed}). A for-hire carrier or broker without active "
+                    "authority may not arrange or haul interstate for-hire freight."
+                ),
+            )
+        ]
+    if authority.overall == "PENDING":
+        return [
+            RiskFactor(
+                code="OPERATING_AUTHORITY_PENDING",
+                severity="high",
+                points=45,
+                label="Operating Authority Pending, Not Granted",
+                detail=(
+                    f"FMCSA dataset inys-ebih lists only pending authority ({listed}). "
+                    "Interstate for-hire operation starts only once authority is granted."
+                ),
+            )
+        ]
+    return []
+
+
 def _crash_factors(record: dict[str, Any], crashes: CrashSummary) -> list[RiskFactor]:
     """24-month crash rules. Callers guarantee crashes.status == 'ok'."""
     factors: list[RiskFactor] = []
@@ -453,6 +559,8 @@ def evaluate_carrier_risk(
     insurance: InsuranceSummary | dict[str, Any] | None = None,
     revocations: RevocationSummary | dict[str, Any] | None = None,
     crashes: CrashSummary | dict[str, Any] | None = None,
+    out_of_service: OutOfServiceSummary | dict[str, Any] | None = None,
+    authority: AuthoritySummary | dict[str, Any] | None = None,
     as_of: date | None = None,
 ) -> RiskAssessment:
     """Compute deterministic Double-Brokering & Compliance Risk Score (0-100).
@@ -465,6 +573,8 @@ def evaluate_carrier_risk(
     insurance_s = _coerce(insurance, InsuranceSummary)
     revocations_s = _coerce(revocations, RevocationSummary)
     crashes_s = _coerce(crashes, CrashSummary)
+    oos_s = _coerce(out_of_service, OutOfServiceSummary)
+    authority_s = _coerce(authority, AuthoritySummary)
     factors: list[RiskFactor] = []
     raw_points = 0
 
@@ -728,6 +838,10 @@ def evaluate_carrier_risk(
         )
 
     supplemental: list[RiskFactor] = []
+    if oos_s is not None and oos_s.status == "ok":
+        supplemental.extend(_oos_factors(oos_s))
+    if authority_s is not None and authority_s.status == "ok":
+        supplemental.extend(_authority_factors(record, authority_s))
     if insurance_s is not None and insurance_s.status == "ok":
         supplemental.extend(_insurance_factors(record, insurance_s, today))
     if revocations_s is not None and revocations_s.status == "ok":
@@ -740,12 +854,21 @@ def evaluate_carrier_risk(
     raw_points = sum(f.points for f in factors)
 
     score = max(0, min(100, raw_points))
+    if any(f.code == OOS_ORDER_CODE for f in factors):
+        # Defensive floor: nothing may pull an active OOS order below CRITICAL.
+        score = max(score, OOS_MIN_SCORE)
     level = _score_to_level(score)
 
+    summary = _level_summary(level)
+    if any(f.code == OOS_ORDER_CODE for f in factors):
+        summary = (
+            "Federal out-of-service order in effect. The carrier may not operate until FMCSA "
+            "rescinds it. Do not tender freight."
+        )
     return RiskAssessment(
         score=score,
         level=level,
-        summary=_level_summary(level),
+        summary=summary,
         factors=factors,
         disclaimer=RISK_DISCLAIMER,
     )

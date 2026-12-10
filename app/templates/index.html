@@ -10,7 +10,7 @@
 <section class="fs-hero" id="field" aria-labelledby="hero-title" data-field data-field-mode="preset" data-void-codes="{{ void_codes }}" data-tiers="{{ tiers }}">
   <canvas class="fs-cv" data-field-canvas role="img" aria-label="Iron-filing field: each triggered FMCSA rule acts as a magnet weighted by its real points"></canvas>
   <div class="fs-copy">
-    <p class="fs-eye mono"><i aria-hidden="true"></i>4,541,497 FMCSA records · 4 registries</p>
+    <p class="fs-eye mono"><i aria-hidden="true"></i>4,541,497 FMCSA records · 6 registries</p>
     <h1 id="hero-title">See the <em>forces</em> behind every carrier.</h1>
   </div>
   <div class="fs-low">
@@ -46,11 +46,13 @@
 </section>
 
 <section class="fs-sec" id="registries">
-  <div class="fs-sh"><h2>Four registries.<br>One field.</h2><p>Cross-checked on every lookup. Every weight is public.</p></div>
+  <div class="fs-sh"><h2>Six registries.<br>One field.</h2><p>Cross-checked on every lookup. Every weight is public.</p></div>
   <div class="fs-reg">
     <div class="fs-row"><span class="mono">az4n-8mr2</span><b>Census</b><span class="mono fs-row-desc">status · authority age · fleet · MCS-150</span><em>{{ rules | selectattr(0, "equalto", "Census") | list | length }} rules</em></div>
     <div class="fs-row"><span class="mono">c5y8-a4uz</span><b>Insurance</b><span class="mono fs-row-desc">BIPD limits · BMC-35 cancellations</span><em>{{ rules | selectattr(0, "equalto", "Insurance") | list | length }} rules</em></div>
     <div class="fs-row"><span class="mono">wb4f-neki</span><b>Authority orders</b><span class="mono fs-row-desc">involuntary &amp; voluntary suspensions</span><em>{{ rules | selectattr(0, "equalto", "Orders") | list | length }} rules</em></div>
+    <div class="fs-row"><span class="mono">p2mt-9ige</span><b>Out-of-service</b><span class="mono fs-row-desc">federal OOS orders · rescinded vs in effect</span><em>{{ rules | selectattr(0, "equalto", "OOS") | list | length }} rule</em></div>
+    <div class="fs-row"><span class="mono">inys-ebih</span><b>Authority status</b><span class="mono fs-row-desc">active · pending · inactive operating authority</span><em>{{ rules | selectattr(0, "equalto", "Authority") | list | length }} rules</em></div>
     <div class="fs-row"><span class="mono">aayw-vxb3</span><b>Crashes · 24 mo</b><span class="mono fs-row-desc">fatal &amp; per-100-unit rates</span><em>{{ rules | selectattr(0, "equalto", "Crashes") | list | length }} rules</em></div>
   </div>
   <details class="fs-rules" id="rules">
@@ -62,7 +64,7 @@
           {% for group, code, desc, pts in rules %}
           <tr><td class="mono">{{ group }}</td><td><b class="mono">{{ code }}</b><br>{{ desc }}</td><td class="mono num pts-{{ 'pos' if pts > 0 else ('neg' if pts < 0 else 'zero') }}">{% if pts > 0 %}+{{ pts }}{% elif pts < 0 %}−{{ -pts }}{% else %}0{% endif %}</td></tr>
           {% endfor %}
-          <tr><td class="mono">Tiers</td><td>Clamped 0–100 · LOW 0–24 · MODERATE 25–44 · HIGH 45–69 · CRITICAL 70–100. Insurance cancellation, sub-minimum BIPD and an active suspension void all credits.</td><td></td></tr>
+          <tr><td class="mono">Tiers</td><td>Clamped 0–100 · LOW 0–24 · MODERATE 25–44 · HIGH 45–69 · CRITICAL 70–100. An unrescinded out-of-service order forces CRITICAL (85+). Insurance cancellation, sub-minimum BIPD, an active suspension and inactive or pending authority void all credits.</td><td></td></tr>
         </tbody>
       </table>
     </div>
