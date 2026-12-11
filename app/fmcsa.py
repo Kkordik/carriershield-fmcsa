@@ -14,6 +14,7 @@ import calendar
 import contextlib
 import logging
 import re
+import sqlite3
 import time
 from datetime import date, datetime, timezone
 from typing import Any
@@ -23,9 +24,13 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.db import CachedCarrier, Database
+from app.history import HistoryStore, observable_state
 from app.identifiers import DOCKET_PREFIXES, MAX_DOCKET_DIGITS, Identifier, extract_search_identifier, parse_identifier
+from app.linkage import LinkageIndex
 from app.models import (
     AuthoritySummary,
+    CarrierHistory,
+    CarrierLinkage,
     CarrierProfile,
     CarrierResponse,
     CrashRecord,
@@ -978,6 +983,8 @@ def build_carrier_response(
     fetched_at: float | None = None,
     supplemental: SupplementalData | None = None,
     as_of: date | None = None,
+    history: CarrierHistory | None = None,
+    linkage: CarrierLinkage | None = None,
 ) -> CarrierResponse:
     profile = normalize_carrier(raw)
     supp = supplemental or SupplementalData()
@@ -997,6 +1004,8 @@ def build_carrier_response(
         crashes=crashes,
         out_of_service=supp.out_of_service,
         authority=supp.authority,
+        history=history,
+        linkage=linkage,
         as_of=as_of,
     )
     statuses = {name: getattr(supp, name).status for name in SUPPLEMENTAL_NAMES}
@@ -1043,7 +1052,22 @@ def build_carrier_response(
             },
         },
         missing_checks=list(risk.missing_checks),
+        history=history or CarrierHistory(),
+        linkage=linkage or CarrierLinkage(),
     )
+
+
+def entity_flags(supp: SupplementalData | None) -> tuple[bool | None, bool | None]:
+    """(oos_in_effect, revoked) for the linkage index; None when that check did not answer."""
+    if supp is None:
+        return None, None
+    oos = supp.out_of_service.in_effect if supp.out_of_service.status == "ok" else None
+    revoked: bool | None = None
+    if supp.authority.status == "ok" and supp.authority.overall in {"ACTIVE", "INACTIVE"}:
+        revoked = supp.authority.overall == "INACTIVE"
+    if supp.revocations.status == "ok" and any(o.kind == "revocation" for o in supp.revocations.orders):
+        revoked = True
+    return oos, revoked
 
 
 def stored_risk_level(resp: CarrierResponse) -> str:
@@ -1066,6 +1090,12 @@ class FMCSAClient:
         self._client = http_client or self._create_client()
         self._ttl_seconds = max(60.0, settings.cache_ttl_hours * 3600.0)
         self._search_ttl_seconds = max(60.0, settings.search_cache_ttl_hours * 3600.0)
+        self.history: HistoryStore | None = HistoryStore(db) if settings.history_enabled else None
+        self.linkage: LinkageIndex | None = (
+            LinkageIndex(db, hub_fanout=settings.linkage_hub_fanout)
+            if settings.linkage_enabled
+            else None
+        )
 
     def _create_client(self) -> httpx.AsyncClient:
         headers = {
@@ -1149,25 +1179,116 @@ class FMCSAClient:
 
         raise FMCSAUpstreamError("Unable to reach FMCSA public data service.") from last_error
 
+    def _observe(
+        self,
+        raw: dict[str, Any],
+        supplemental: SupplementalData | None,
+        observed_at: float,
+        *,
+        source: str,
+    ) -> tuple[CarrierHistory | None, CarrierLinkage | None]:
+        """Record one observation (append-only history) and refresh the linkage index.
+
+        Both stores are best effort: a SQLite error is logged and the lookup is served
+        without history / linkage rather than failing.
+        """
+        history: CarrierHistory | None = None
+        linkage: CarrierLinkage | None = None
+        profile = normalize_carrier(raw)
+        dot = profile.dot_number
+        if dot == "0" or (self.history is None and self.linkage is None):
+            return history, linkage
+        try:
+            # A cached replay (nothing newer than the last observation) was recorded and
+            # indexed when first observed, so it costs one read-only connection.
+            with self.db.session() as conn:
+                replay = self.history is not None and self.history.is_replay(conn, dot, observed_at)
+                if replay:
+                    history = self.history.summary(dot, conn)  # type: ignore[union-attr]
+                    if self.linkage is not None:
+                        linkage = self.linkage.find_links(raw, conn)
+            if replay:
+                return history, linkage
+            if self.history is not None:
+                self.history.observe(
+                    dot, observable_state(profile, raw, supplemental), observed_at, source=source
+                )
+            if self.linkage is not None:
+                oos, revoked = entity_flags(supplemental)
+                self.linkage.index_record(raw, oos_in_effect=oos, revoked=revoked, source=source)
+            with self.db.session() as conn:
+                if self.history is not None:
+                    history = self.history.summary(dot, conn)
+                if self.linkage is not None:
+                    linkage = self.linkage.find_links(raw, conn)
+        except sqlite3.Error as exc:
+            logger.warning(
+                "History / linkage store unavailable for USDOT %s: %s", dot, type(exc).__name__
+            )
+            return None, None
+        return history, linkage
+
+    def _respond(
+        self,
+        raw: dict[str, Any],
+        *,
+        cached: bool,
+        stale: bool,
+        fetched_at: float | None,
+        supplemental: SupplementalData | None,
+        source: str,
+    ) -> CarrierResponse:
+        """Carrier response with observed history and shared-contact linkage attached.
+
+        The observation is stamped with the newest FMCSA fetch it contains, so serving
+        the same cached data again records nothing new.
+        """
+        observed_at = max(
+            fetched_at if fetched_at is not None else time.time(),
+            (supplemental.fetched_at if supplemental and supplemental.fetched_at else 0.0),
+        )
+        history, linkage = self._observe(raw, supplemental, observed_at, source=source)
+        return build_carrier_response(
+            raw,
+            cached=cached,
+            stale=stale,
+            fetched_at=fetched_at,
+            supplemental=supplemental,
+            history=history,
+            linkage=linkage,
+        )
+
     def _store_record(
         self,
         raw: dict[str, Any],
         *,
         supplemental: SupplementalData | None = None,
+        source: str = "lookup",
     ) -> tuple[CarrierResponse, float]:
         """Cache a census row. Without ``supplemental`` any cached enrichment is kept.
 
         The stored risk tier is computed with that cached enrichment too, so search
         warming never rewrites an out-of-service carrier's stored tier to a census-only one.
+        A row stored with fresh enrichment (a lookup or batch row) is also observed for
+        the snapshot history and linkage index; search warming is not.
         """
         now = time.time()
+        history = linkage = None
+        if supplemental is not None:
+            history, linkage = self._observe(raw, supplemental, now, source=source)
         risk_supp = supplemental
         if risk_supp is None:
             dot = _normalize_dot_text(raw.get("dot_number"))
             if dot:
                 risk_supp = load_supplemental(self.db.get_supplemental_bulk([dot]).get(dot))
         stored = build_carrier_response(
-            raw, cached=False, stale=False, fetched_at=now, supplemental=risk_supp
+            raw,
+            cached=False,
+            stale=False,
+            fetched_at=now,
+            supplemental=risk_supp,
+            history=history,
+            linkage=linkage,
         )
         resp = (
             stored
@@ -1457,12 +1578,13 @@ class FMCSAClient:
         cached = self.db.get_cached_carrier(dot_number, ttl_seconds=self._ttl_seconds)
         if cached is not None:
             supp = await self._hydrate_cached(cached)
-            return build_carrier_response(
+            return self._respond(
                 cached.raw_record,
                 cached=True,
                 stale=False,
                 fetched_at=cached.fetched_at,
                 supplemental=supp,
+                source="lookup",
             )
 
         # Census + the three supplemental datasets run concurrently.
@@ -1480,12 +1602,13 @@ class FMCSAClient:
             if stale is not None:
                 logger.info("Serving stale cached record for USDOT %s during upstream error", dot_number)
                 supp = merge_supplemental(load_supplemental(stale.supplemental), await supp_task)
-                return build_carrier_response(
+                return self._respond(
                     stale.raw_record,
                     cached=True,
                     stale=True,
                     fetched_at=stale.fetched_at,
                     supplemental=supp,
+                    source="lookup",
                 )
             await self._discard(supp_task)
             raise
@@ -1712,6 +1835,19 @@ class FMCSAClient:
         enriched = await self._enrich_batch(
             {dot: entry[4] for dot, entry in entries.items()}
         )
+        if self.linkage is not None:
+            # Index every row before linking any, so a row's links never depend on
+            # its position in the batch.
+            for dot in ordered_dots:
+                if dot in entries:
+                    oos, revoked = entity_flags(enriched[dot][0])
+                    try:
+                        self.linkage.index_record(
+                            entries[dot][0], oos_in_effect=oos, revoked=revoked, source="batch"
+                        )
+                    except sqlite3.Error as exc:
+                        logger.warning("Linkage index unavailable: %s", type(exc).__name__)
+                        break
 
         results: list[CarrierResponse] = []
         not_found: list[str] = []
@@ -1723,15 +1859,16 @@ class FMCSAClient:
             supp, refreshed = enriched[dot]
             if not cached:
                 # Cold row: cache the census record and its enrichment together.
-                resp, _ = self._store_record(raw, supplemental=supp)
+                resp, _ = self._store_record(raw, supplemental=supp, source="batch")
                 results.append(resp)
                 continue
-            resp = build_carrier_response(
+            resp = self._respond(
                 raw,
                 cached=True,
                 stale=stale,
                 fetched_at=fetched_at,
                 supplemental=supp,
+                source="batch",
             )
             if refreshed:
                 self.db.update_supplemental(
@@ -1743,6 +1880,69 @@ class FMCSAClient:
                 )
             results.append(resp)
         return results, not_found
+
+    async def refresh_carriers(self, raw_dots: list[str]) -> dict[str, dict[str, int]]:
+        """Re-fetch census + every supplemental dataset for up to 20 USDOTs, bypassing the
+        cache, and record one observation each (the snapshot refresh job).
+
+        The observation uses only what answered on this run: a dataset that failed is
+        ``None`` in the snapshot, so it can never be mistaken for a change. The cache
+        keeps the previous "ok" answer for a failed dataset, as on a normal lookup.
+        Returns per-USDOT counts: observed / snapshot / transitions / adverse, or
+        ``{"not_found": 1}``. Raises FMCSAUpstreamError if the census query fails.
+        """
+        dots: list[str] = []
+        for raw in raw_dots:
+            dot = validate_dot_number(raw)
+            if dot not in dots:
+                dots.append(dot)
+        if not dots or len(dots) > 20:
+            raise FMCSAValidationError("Refresh runs between 1 and 20 USDOT numbers at a time.")
+        rows = await self._request_socrata(
+            {"$where": f"dot_number in ({','.join(dots)})", "$limit": str(len(dots))}
+        )
+        by_dot = {
+            _normalize_dot_text(row.get("dot_number")): row for row in rows if isinstance(row, dict)
+        }
+        found = [d for d in dots if d in by_dot]
+        fresh = await self._enrich_batch({d: None for d in found})
+        previous = self.db.get_supplemental_bulk(found)
+        now = time.time()
+        out: dict[str, dict[str, int]] = {d: {"not_found": 1} for d in dots if d not in by_dot}
+        for dot in found:
+            raw = by_dot[dot]
+            fresh_supp = fresh[dot][0]
+            merged = merge_supplemental(load_supplemental(previous.get(dot)), fresh_supp)
+            profile = normalize_carrier(raw)
+            counts = {"observed": 0, "snapshot": 0, "transitions": 0, "adverse": 0}
+            history = linkage = None
+            if self.history is not None:
+                counts = self.history.observe(
+                    dot, observable_state(profile, raw, fresh_supp), now, source="refresh"
+                )
+                history = self.history.summary(dot)
+            if self.linkage is not None:
+                oos, revoked = entity_flags(fresh_supp)
+                self.linkage.index_record(raw, oos_in_effect=oos, revoked=revoked, source="refresh")
+                linkage = self.linkage.find_links(raw)
+            resp = build_carrier_response(
+                raw, cached=False, fetched_at=now, supplemental=merged, history=history, linkage=linkage
+            )
+            self.db.upsert_carrier_cache(
+                dot_number=dot,
+                raw_record=raw,
+                legal_name=resp.carrier.legal_name,
+                dba_name=resp.carrier.dba_name or "",
+                phy_state=resp.carrier.phy_state or "",
+                status_code=resp.carrier.status_code,
+                risk_score=resp.risk.score,
+                risk_level=stored_risk_level(resp),
+                fetched_at=now,
+                supplemental=merged.model_dump(mode="json"),
+                supplemental_fetched_at=merged.fetched_at or now,
+            )
+            out[dot] = counts
+        return out
 
     def _datasets_to_refresh(self, supp: SupplementalData | None, now: float) -> tuple[str, ...]:
         """Supplemental datasets a batch row must (re)fetch; () when the cache is fresh."""

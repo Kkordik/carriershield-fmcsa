@@ -279,6 +279,87 @@ class DatasetFetchStatus(BaseModel):
     authority: DatasetStatus = "not_queried"
 
 
+# -----------------------------------------------------------------------------
+# Longitudinal history (append-only snapshots observed by CarrierShield) and the
+# cross-entity shared-contact linkage index. Both are additive response fields.
+# -----------------------------------------------------------------------------
+
+TransitionDirection = Literal["adverse", "improved", "neutral"]
+TransitionCategory = Literal[
+    "insurance", "authority", "out_of_service", "census", "orders", "contact", "identity", "fleet"
+]
+
+
+class ObservedTransition(BaseModel):
+    """One field change between two consecutive CarrierShield observations.
+
+    The change happened at some point after ``previous_observed_at`` (the last
+    observation that still showed ``old_value``) and no later than ``observed_at``.
+    """
+
+    field: str
+    category: TransitionCategory
+    direction: TransitionDirection
+    label: str
+    old_value: str | None = None
+    new_value: str | None = None
+    observed_at: str
+    previous_observed_at: str | None = None
+
+
+class CarrierHistory(BaseModel):
+    # ok: history read from the snapshot store. not_recorded: this response was not
+    # observed (history disabled, or a code path that does not record snapshots).
+    status: Literal["ok", "not_recorded"] = "not_recorded"
+    observation_window_start: str | None = None
+    latest_observed_at: str | None = None
+    # Distinct stored snapshots (a new one only when an observed value changed).
+    snapshot_count: int = 0
+    # Every observation, including ones identical to the previous snapshot.
+    observation_count: int = 0
+    transition_count: int = 0
+    adverse_transition_count: int = 0
+    transitions: list[ObservedTransition] = Field(default_factory=list)
+    note: str = ""
+
+
+class LinkedCarrier(BaseModel):
+    linked_dot: str
+    linked_legal_name: str
+    # Census USDOT status label of the linked record ("Active", "Inactive", ...).
+    linked_status: str
+    linked_status_code: str = ""
+    # None = not known for that record (never checked), not "no".
+    linked_oos_in_effect: bool | None = None
+    linked_revoked: bool | None = None
+    linked_add_date: str | None = None
+    # Identifier kinds shared with the subject: "phone", "email", "address".
+    matched_on: list[str] = Field(default_factory=list)
+    # Which fields matched, e.g. "phone ↔ cell_phone".
+    matched_fields: list[str] = Field(default_factory=list)
+    adverse: bool = False
+    strong_match: bool = False
+
+
+class SuppressedHub(BaseModel):
+    kind: Literal["phone", "email", "address"]
+    reason: Literal["shared_hub_fanout", "generic_agent_pattern"]
+    # Distinct USDOT records sharing the identifier, the subject included (fanout hubs only).
+    fanout: int | None = None
+
+
+class CarrierLinkage(BaseModel):
+    status: Literal["ok", "not_checked"] = "not_checked"
+    # USDOT records in the local linkage index when this lookup ran.
+    indexed_records: int = 0
+    identifiers_checked: int = 0
+    hub_fanout_threshold: int = 0
+    suppressed_shared_hubs_count: int = 0
+    suppressed_hubs: list[SuppressedHub] = Field(default_factory=list)
+    adverse_link_count: int = 0
+    links: list[LinkedCarrier] = Field(default_factory=list)
+
+
 class CarrierResponse(BaseModel):
     carrier: CarrierProfile
     risk: RiskAssessment
@@ -300,6 +381,9 @@ class CarrierResponse(BaseModel):
     screening_status: Literal["complete", "incomplete"] = "complete"
     checks_status: dict[str, CheckState] = Field(default_factory=dict)
     missing_checks: list[str] = Field(default_factory=list)
+    # Observed change history and shared-contact linkage (additive, T-028).
+    history: CarrierHistory = Field(default_factory=CarrierHistory)
+    linkage: CarrierLinkage = Field(default_factory=CarrierLinkage)
 
 
 class SearchResultItem(BaseModel):

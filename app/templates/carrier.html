@@ -456,6 +456,110 @@
       </div>
     </section>
 
+    {% set dir_labels = {"adverse": ("Adverse", "high"), "improved": ("Improved", "low"), "neutral": ("Changed", "info")} %}
+    {% set cat_labels = {"insurance": "Insurance", "authority": "Authority", "out_of_service": "OOS", "census": "Census", "orders": "Orders", "contact": "Contact", "identity": "Identity", "fleet": "Fleet"} %}
+    <section class="moat" aria-label="Observed history and shared contacts">
+      {# ---------------- Observed change history (append-only snapshots) ---------------- #}
+      <article class="ledger" id="observed-history" data-history data-status="{{ history.status }}" data-snapshots="{{ history.snapshot_count }}">
+        <header class="ledger-head">
+          <div>
+            <span class="eyebrow">CarrierShield snapshots</span>
+            <h2>Observed change history</h2>
+            <p class="section-sub">What changed on this USDOT between our own observations.</p>
+          </div>
+          {% if history.status == "ok" and history.adverse_transition_count %}<span class="badge badge-high">{{ history.adverse_transition_count }} adverse</span>{% endif %}
+        </header>
+        {% if history.status != "ok" %}
+        <div class="rec-empty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5M12 15.6v.1"/></svg><div><strong>Not recorded for this view</strong><span>Snapshots are recorded on live lookups and batch checks.</span></div></div>
+        {% else %}
+        <dl class="rec-stats">
+          <div><dt>Observed since</dt><dd class="mono rec-dd-date">{{ (history.observation_window_start or "—")[:10] }}</dd></div>
+          <div><dt>Snapshots</dt><dd class="mono">{{ history.snapshot_count }}</dd></div>
+          <div><dt>Transitions</dt><dd class="mono{% if history.adverse_transition_count %} is-alert{% endif %}">{{ history.transition_count }}</dd></div>
+        </dl>
+        <div class="ledger-axis">
+          <svg class="axis-svg" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <rect class="axis-line{% if history_axis.single %} is-open{% endif %}" x="2" y="11.5" width="96" height="1"/>
+            <rect class="axis-origin" x="1.4" y="6" width="1.2" height="12"/>
+            {% for t in history_axis.ticks %}<rect class="axis-tick tick-{{ t.direction }}" x="{{ t.x - 0.5 }}" y="4" width="1" height="16"/>{% endfor %}
+          </svg>
+          <div class="axis-scale mono"><span>{{ (history.observation_window_start or "")[:16] | replace("T", " ") }}Z · first observation</span>{% if (history.latest_observed_at or "")[:16] != (history.observation_window_start or "")[:16] %}<span>{{ (history.latest_observed_at or "")[:16] | replace("T", " ") }}Z · latest</span>{% endif %}</div>
+        </div>
+        {% if history.transitions %}
+        <div class="chips" data-ledger-filter hidden>
+          <button type="button" class="chip" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="chip" data-filter="adverse" aria-pressed="false">Adverse</button>
+          {% for cat in history.transitions | map(attribute="category") | unique %}<button type="button" class="chip" data-filter="{{ cat }}" aria-pressed="false">{{ cat_labels.get(cat, cat) }}</button>{% endfor %}
+        </div>
+        <ol class="ledger-list" data-ledger-list>
+          {% for t in history.transitions %}{% set dl = dir_labels[t.direction] %}
+          <li class="ledger-item dir-{{ t.direction }}" data-cat="{{ t.category }}" data-dir="{{ t.direction }}">
+            <span class="ledger-when mono">{% if t.previous_observed_at %}{{ t.previous_observed_at[:10] }} → {% endif %}{{ t.observed_at[:10] }}</span>
+            <span class="ledger-what"><strong>{{ t.label }}</strong><span class="rec-row-sub">{{ cat_labels.get(t.category, t.category) }} · changed after the earlier observation, seen by the later one</span></span>
+            <span class="badge badge-{{ dl[1] }}">{{ dl[0] }}</span>
+          </li>
+          {% endfor %}
+        </ol>
+        <p class="ledger-none rec-note" data-ledger-none hidden>No transitions in this filter.</p>
+        <p class="rec-note">{{ history.note }}</p>
+        {% else %}
+        <div class="rec-empty" data-history-empty><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg><div><strong>Observation started <span class="mono">{{ (history.observation_window_start or "")[:16] | replace("T", " ") }}Z</span></strong><span>{{ history.snapshot_count }} snapshot{{ "" if history.snapshot_count == 1 else "s" }} · 0 transitions observed so far. Nothing before the first observation is reconstructed.</span></div></div>
+        {% endif %}
+        {% endif %}
+      </article>
+
+      {# ---------------- Shared-contact linkage (chameleon candidates) ---------------- #}
+      <article class="ledger" id="shared-contacts" data-linkage data-status="{{ linkage.status }}">
+        <header class="ledger-head">
+          <div>
+            <span class="eyebrow">Cross-record linkage</span>
+            <h2>Shared contacts</h2>
+            <p class="section-sub">Other USDOT records with this phone, email or street address.</p>
+          </div>
+          {% if linkage.status == "ok" and linkage.adverse_link_count %}<span class="badge badge-critical">{{ linkage.adverse_link_count }} adverse</span>{% endif %}
+        </header>
+        {% if linkage.status != "ok" %}
+        <div class="rec-empty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5M12 15.6v.1"/></svg><div><strong>Not checked for this view</strong><span>Linkage runs on live lookups and batch checks.</span></div></div>
+        {% else %}
+        <dl class="rec-stats">
+          <div><dt>Indexed records</dt><dd class="mono">{{ "{:,}".format(linkage.indexed_records) }}</dd></div>
+          <div><dt>Linked</dt><dd class="mono{% if linkage.adverse_link_count %} is-alert{% endif %}">{{ linkage.links | length }}</dd></div>
+          <div><dt>Hubs skipped</dt><dd class="mono">{{ linkage.suppressed_shared_hubs_count }}</dd></div>
+        </dl>
+        {% if linkage.links %}
+        {% if linkage.adverse_link_count and linkage.adverse_link_count < linkage.links | length %}
+        <div class="chips" data-link-filter hidden>
+          <button type="button" class="chip" data-filter="all" aria-pressed="true">All {{ linkage.links | length }}</button>
+          <button type="button" class="chip" data-filter="adverse" aria-pressed="false">Adverse {{ linkage.adverse_link_count }}</button>
+        </div>
+        {% endif %}
+        <ul class="link-list" data-link-list>
+          {% for l in linkage.links %}
+          <li class="link-item{% if l.adverse %} is-adverse{% endif %}" data-adverse="{{ 'true' if l.adverse else 'false' }}">
+            <a class="link-main" href="/carrier/{{ l.linked_dot }}"><span class="mono link-dot">USDOT {{ l.linked_dot }}</span><strong>{{ l.linked_legal_name }}</strong></a>
+            <span class="link-flags">
+              {% if l.linked_oos_in_effect %}<span class="badge badge-critical">OOS order</span>{% endif %}
+              {% if l.linked_revoked %}<span class="badge badge-high">Revoked</span>{% endif %}
+              <span class="badge badge-{{ 'low' if l.linked_status_code == 'A' else 'moderate' }}">{{ l.linked_status }}</span>
+            </span>
+            <span class="link-why">{% for m in l.matched_on %}<span class="code-chip mono{% if m != 'address' %} is-strong{% endif %}">{{ m }}</span>{% endfor %}<span class="rec-row-sub mono">{{ l.matched_fields | join(" · ") }}</span></span>
+          </li>
+          {% endfor %}
+        </ul>
+        <p class="rec-note">Phone and exact-email matches score; an address alone is shown, not scored.</p>
+        {% else %}
+        <div class="rec-empty rec-empty-ok" data-linkage-empty><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><div><strong>No shared contacts found</strong><span>No other indexed USDOT record shares this phone, email or street address.</span></div></div>
+        {% endif %}
+        {% if linkage.suppressed_hubs %}
+        <p class="rec-note" data-hubs-note>Skipped as shared hubs, not evidence:
+          {% for h in linkage.suppressed_hubs %}{{ h.kind }} {% if h.reason == "shared_hub_fanout" %}held by <span class="mono">{{ "{:,}".format(h.fanout or 0) }}</span> USDOTs{% else %}on a filing-agent pattern{% endif %}{{ "; " if not loop.last else "." }}{% endfor %}
+        </p>
+        {% endif %}
+        <p class="rec-note">Checked against {{ "{:,}".format(linkage.indexed_records) }} indexed USDOT records. Identifiers held by more than {{ linkage.hub_fanout_threshold }} records are skipped.</p>
+        {% endif %}
+      </article>
+    </section>
+
     <div class="kv-grid">
       <div class="panel">
         <h3>Authority &amp; identity</h3>

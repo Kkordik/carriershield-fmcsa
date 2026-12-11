@@ -22,7 +22,14 @@ DEFAULT_SITEMAP_SHARD_SIZE = 5000
 MAX_SITEMAP_SHARD_SIZE = 50_000
 # Only these keys are read from a local .env by the CLIs; real env vars always win.
 ENV_FILE_KEYS: frozenset[str] = frozenset(
-    {"SOCRATA_APP_TOKEN", "SOCRATA_BASE_URL", "DATABASE_PATH", "PUBLIC_BASE_URL", "INDEXNOW_KEY"}
+    {
+        "SOCRATA_APP_TOKEN",
+        "SOCRATA_BASE_URL",
+        "DATABASE_PATH",
+        "PUBLIC_BASE_URL",
+        "INDEXNOW_KEY",
+        "LINKAGE_HUB_FANOUT",
+    }
 )
 
 
@@ -134,6 +141,12 @@ class Settings:
     sitemap_shard_size: int = DEFAULT_SITEMAP_SHARD_SIZE
     # IndexNow ownership key served at /{key}.txt ('' disables the route).
     indexnow_key: str = field(default="", repr=False)
+    # T-028: append-only snapshot history and the shared-contact linkage index.
+    history_enabled: bool = True
+    linkage_enabled: bool = True
+    # An identifier shared by more than this many USDOT records is a shared hub
+    # (compliance / process agent, factoring company) and is never used as a link.
+    linkage_hub_fanout: int = 6
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -184,6 +197,9 @@ class Settings:
                 ),
             ),
             indexnow_key=normalize_indexnow_key(os.getenv("INDEXNOW_KEY")),
+            history_enabled=_env_bool("HISTORY_ENABLED", True),
+            linkage_enabled=_env_bool("LINKAGE_ENABLED", True),
+            linkage_hub_fanout=max(2, min(100, _env_int("LINKAGE_HUB_FANOUT", 6))),
         )
 
 

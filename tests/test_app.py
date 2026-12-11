@@ -135,6 +135,13 @@ def _make_clean_active_record(**overrides: Any) -> dict[str, Any]:
         "hm_ind": "N",
     }
     base.update(overrides)
+    # Distinct contact details per USDOT (unless a test sets them), so unrelated
+    # fixture carriers are never linked by the shared-contact (chameleon) index.
+    dot = str(base["dot_number"])
+    if "email_address" not in overrides:
+        base["email_address"] = f"dispatch{dot}@cleanfreight.com"
+    if "phy_street" not in overrides:
+        base["phy_street"] = f"{100 + int(dot) % 9000} LOGISTICS BLVD"
     return base
 
 

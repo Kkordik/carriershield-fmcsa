@@ -12,7 +12,10 @@ from typing import Any
 
 from app.models import (
     AuthoritySummary,
+    CarrierHistory,
+    CarrierLinkage,
     CrashSummary,
+    InsuranceFiling,
     InsuranceSummary,
     OutOfServiceSummary,
     RevocationSummary,
@@ -188,6 +191,41 @@ def _usd(amount: int) -> str:
     return f"${amount:,}"
 
 
+def unreplaced_bipd_cancellation(insurance: InsuranceSummary) -> InsuranceFiling | None:
+    """The latest BMC-35 cancellation notice with no BIPD filing on or after it."""
+    coverage = [f for f in insurance.filings if f.category == "bipd"]
+    cancellations = [f for f in insurance.filings if f.category == "bipd_cancellation"]
+    if not cancellations:
+        return None
+    latest_cancel = max(
+        cancellations,
+        key=lambda f: (f.transaction_date or "", f.effective_date or ""),
+    )
+    cancel_trans = latest_cancel.transaction_date or ""
+    cancel_eff = latest_cancel.effective_date or ""
+    replaced = any(
+        (f.transaction_date or "") >= cancel_trans
+        or (cancel_eff and (f.effective_date or "") >= cancel_eff)
+        for f in coverage
+    )
+    return None if replaced else latest_cancel
+
+
+def bipd_policy_status(insurance: InsuranceSummary | None, today: date) -> str | None:
+    """active / cancellation_pending / cancelled / unfiled, or None when not checked.
+
+    Same cancellation logic as the BIPD rules, but for every carrier class, so the
+    snapshot history can record transitions even where the rules do not score them.
+    """
+    if insurance is None or insurance.status != "ok":
+        return None
+    cancel = unreplaced_bipd_cancellation(insurance)
+    if cancel is not None:
+        eff_dt = parse_fmcsa_date(cancel.effective_date)
+        return "cancelled" if eff_dt is None or eff_dt <= today else "cancellation_pending"
+    return "active" if any(f.category == "bipd" for f in insurance.filings) else "unfiled"
+
+
 def _insurance_factors(
     record: dict[str, Any], insurance: InsuranceSummary, today: date
 ) -> list[RiskFactor]:
@@ -200,18 +238,9 @@ def _insurance_factors(
     cancellations = [f for f in insurance.filings if f.category == "bipd_cancellation"]
 
     if cancellations:
-        latest_cancel = max(
-            cancellations,
-            key=lambda f: (f.transaction_date or "", f.effective_date or ""),
-        )
-        cancel_trans = latest_cancel.transaction_date or ""
-        cancel_eff = latest_cancel.effective_date or ""
-        replaced = any(
-            (f.transaction_date or "") >= cancel_trans
-            or (cancel_eff and (f.effective_date or "") >= cancel_eff)
-            for f in coverage
-        )
-        if not replaced:
+        latest_cancel = unreplaced_bipd_cancellation(insurance)
+        if latest_cancel is not None:
+            cancel_eff = latest_cancel.effective_date or ""
             eff_dt = parse_fmcsa_date(cancel_eff)
             insurer = latest_cancel.insurer_name or "the insurer"
             if eff_dt is None or eff_dt <= today:
@@ -553,6 +582,174 @@ def _crash_factors(record: dict[str, Any], crashes: CrashSummary) -> list[RiskFa
     return factors
 
 
+# --- Observed history (T-028) ---------------------------------------------------
+# Transitions CarrierShield itself observed between two snapshots of the same USDOT.
+# They add to the current-state rules on purpose: a lapse that was observed recently
+# is evidence of instability even after the record has been patched up again.
+HISTORY_WINDOW_DAYS = 365
+CONTACT_CHURN_WINDOW_DAYS = 180
+CONTACT_CHURN_MIN_CHANGES = 2
+# field -> (code, severity, points, label)
+HISTORY_RULES: dict[str, tuple[str, str, int, str]] = {
+    "insurance.bipd_status": ("OBSERVED_BIPD_LAPSE", "high", 12, "Observed BIPD Insurance Lapse"),
+    "out_of_service.in_effect": ("OBSERVED_OOS_ORDER", "high", 12, "Observed New Out-of-Service Order"),
+    "authority.overall": ("OBSERVED_AUTHORITY_LOSS", "high", 12, "Observed Loss of Operating Authority"),
+    "census.status_code": ("OBSERVED_USDOT_DEACTIVATION", "high", 12, "Observed USDOT Deactivation"),
+    "insurance.bipd_coverage_usd": ("OBSERVED_BIPD_LIMIT_DROP", "moderate", 6, "Observed BIPD Limit Reduction"),
+    "census.safety_rating": ("OBSERVED_SAFETY_DOWNGRADE", "moderate", 6, "Observed Safety Rating Downgrade"),
+    "orders.latest_involuntary_serve_date": (
+        "OBSERVED_NEW_SUSPENSION_ORDER", "moderate", 6, "Observed New Involuntary Suspension Order"
+    ),
+}
+
+
+def _observed_day(iso: str | None) -> date | None:
+    if not iso:
+        return None
+    try:
+        return date.fromisoformat(iso[:10])
+    except ValueError:
+        return None
+
+
+def _history_factors(history: CarrierHistory, today: date) -> list[RiskFactor]:
+    """Rules over observed transitions. Callers guarantee history.status == 'ok'."""
+    factors: list[RiskFactor] = []
+    since = history.observation_window_start[:10] if history.observation_window_start else "the first observation"
+    recent = [
+        t for t in history.transitions
+        if (day := _observed_day(t.observed_at)) is not None
+        and 0 <= (today - day).days <= HISTORY_WINDOW_DAYS
+    ]
+    for field, (code, severity, points, label) in HISTORY_RULES.items():
+        hits = [t for t in recent if t.field == field and t.direction == "adverse"]
+        if not hits:
+            continue
+        latest = hits[0]  # transitions are newest first
+        window = (
+            f"between {latest.previous_observed_at[:10]} and {latest.observed_at[:10]}"
+            if latest.previous_observed_at
+            else f"by {latest.observed_at[:10]}"
+        )
+        more = f" ({len(hits)} such transitions in 12 months)" if len(hits) > 1 else ""
+        factors.append(
+            RiskFactor(
+                code=code,
+                severity=severity,  # type: ignore[arg-type]
+                points=points,
+                label=label,
+                detail=(
+                    f"CarrierShield observed {latest.label} {window}{more}. "
+                    f"Based on CarrierShield snapshots since {since}; earlier history is not reconstructed."
+                ),
+            )
+        )
+    contact = [
+        t for t in recent
+        if t.category == "contact"
+        and (day := _observed_day(t.observed_at)) is not None
+        and (today - day).days <= CONTACT_CHURN_WINDOW_DAYS
+    ]
+    if len(contact) >= CONTACT_CHURN_MIN_CHANGES:
+        changed = sorted({t.label.split(":", 1)[0] for t in contact})
+        factors.append(
+            RiskFactor(
+                code="OBSERVED_CONTACT_CHURN",
+                severity="moderate",
+                points=5,
+                label="Repeated Contact Detail Changes",
+                detail=(
+                    f"{len(contact)} contact changes observed in the last {CONTACT_CHURN_WINDOW_DAYS} days "
+                    f"({', '.join(changed)}). Re-verify the dispatcher through the FMCSA-listed phone."
+                ),
+            )
+        )
+    return factors
+
+
+def _linkage_factors(record: dict[str, Any], linkage: CarrierLinkage) -> list[RiskFactor]:
+    """Shared-contact rules. Callers guarantee linkage.status == 'ok'.
+
+    Only phone or exact-email matches score; an address-only match is shown as info.
+    Identifiers held by a shared hub (compliance / process agent) never reach here.
+    """
+    strong = [link for link in linkage.links if link.strong_match]
+    subject_added = parse_fmcsa_date(record.get("add_date"))
+
+    def describe(links: list[Any]) -> str:
+        shown = "; ".join(
+            f"USDOT {link.linked_dot} {link.linked_legal_name} (shared {', '.join(link.matched_on)})"
+            for link in links[:3]
+        )
+        more = f" and {len(links) - 3} more" if len(links) > 3 else ""
+        return shown + more
+
+    oos = [link for link in strong if link.linked_oos_in_effect]
+    if oos:
+        return [
+            RiskFactor(
+                code="CHAMELEON_LINK_OUT_OF_SERVICE",
+                severity="high",
+                points=30,
+                label="Shares Contact With an Out-of-Service Carrier",
+                detail=(
+                    f"Shares a normalized phone or email with {describe(oos)}, under an unrescinded "
+                    "federal out-of-service order. Shared compliance-agent hubs are excluded. "
+                    "Confirm this is not the same operation under a new USDOT."
+                ),
+            )
+        ]
+    revoked = [link for link in strong if link.linked_revoked]
+    if revoked:
+        return [
+            RiskFactor(
+                code="CHAMELEON_LINK_REVOKED",
+                severity="high",
+                points=20,
+                label="Shares Contact With a Revoked Carrier",
+                detail=(
+                    f"Shares a normalized phone or email with {describe(revoked)}, whose operating "
+                    "authority is inactive or involuntarily suspended. Shared compliance-agent hubs are excluded."
+                ),
+            )
+        ]
+    inactive = []
+    for link in strong:
+        if link.linked_status_code in ("", "A"):
+            continue
+        linked_added = parse_fmcsa_date(link.linked_add_date)
+        if subject_added and linked_added and linked_added < subject_added:
+            inactive.append(link)
+    if inactive:
+        return [
+            RiskFactor(
+                code="CHAMELEON_LINK_INACTIVE",
+                severity="moderate",
+                points=8,
+                label="Shares Contact With an Older Inactive USDOT",
+                detail=(
+                    f"Shares a normalized phone or email with {describe(inactive)}, an inactive USDOT "
+                    "registered before this one. Common for re-registrations; verify why the earlier USDOT stopped."
+                ),
+            )
+        ]
+    address_only = [link for link in linkage.links if link.adverse and not link.strong_match]
+    if address_only:
+        return [
+            RiskFactor(
+                code="CHAMELEON_ADDRESS_ONLY_LINK",
+                severity="info",
+                points=0,
+                label="Shares an Address With an Adverse Carrier",
+                detail=(
+                    f"Same normalized street address as {describe(address_only)}. Addresses alone are "
+                    "shared by office parks and yards, so this is shown but not scored."
+                ),
+            )
+        ]
+    return []
+
+
 def evaluate_carrier_risk(
     record: dict[str, Any],
     *,
@@ -561,6 +758,8 @@ def evaluate_carrier_risk(
     crashes: CrashSummary | dict[str, Any] | None = None,
     out_of_service: OutOfServiceSummary | dict[str, Any] | None = None,
     authority: AuthoritySummary | dict[str, Any] | None = None,
+    history: CarrierHistory | dict[str, Any] | None = None,
+    linkage: CarrierLinkage | dict[str, Any] | None = None,
     as_of: date | None = None,
 ) -> RiskAssessment:
     """Compute deterministic Double-Brokering & Compliance Risk Score (0-100).
@@ -575,6 +774,8 @@ def evaluate_carrier_risk(
     crashes_s = _coerce(crashes, CrashSummary)
     oos_s = _coerce(out_of_service, OutOfServiceSummary)
     authority_s = _coerce(authority, AuthoritySummary)
+    history_s = _coerce(history, CarrierHistory)
+    linkage_s = _coerce(linkage, CarrierLinkage)
     factors: list[RiskFactor] = []
     raw_points = 0
 
@@ -848,6 +1049,10 @@ def evaluate_carrier_risk(
         supplemental.extend(_revocation_factors(revocations_s, insurance_s, today))
     if crashes_s is not None and crashes_s.status == "ok":
         supplemental.extend(_crash_factors(record, crashes_s))
+    if history_s is not None and history_s.status == "ok":
+        supplemental.extend(_history_factors(history_s, today))
+    if linkage_s is not None and linkage_s.status == "ok":
+        supplemental.extend(_linkage_factors(record, linkage_s))
     factors.extend(supplemental)
     if any(f.code in CREDIT_VOIDING_CODES for f in supplemental):
         factors = [f for f in factors if f.points >= 0]

@@ -61,6 +61,55 @@ Scores are clamped to `0–100`: `LOW` (0–24), `MODERATE` (25–44), `HIGH` (4
 
 **Incomplete screening never reads LOW.** If any supplemental dataset failed, timed out or was not queried, `risk.complete` is `false` and `risk.missing_checks` lists it. A score that would be `LOW` is reported as `risk.level = "INCOMPLETE"` (the score's own tier stays in `risk.score_level`). `MODERATE` / `HIGH` / `CRITICAL` are kept as floors, so a confirmed finding such as a live OOS order or cancelled insurance still surfaces while another dataset is down.
 
+## Observed History & Shared-Contact Linkage (T-028)
+
+> **Status:** built and tested on this branch, **not yet verified in production**. Until it is, product copy (landing page, `llms.txt`, store listings) stays silent about it, per the VelaGrid positioning standard. The carrier page shows the panels with their real coverage numbers.
+
+**Append-only snapshot history** (`app/history.py`, tables `carrier_snapshots`, `carrier_change_events`, `carrier_observation`). Every lookup, batch row and refresh-job run records one observation of a flat, normalized state: BIPD policy status (`active` / `cancellation_pending` / `cancelled` / `unfiled`), latest BIPD limit and insurer, operating-authority rollup, federal OOS order in effect, latest involuntary suspension order, USDOT status, safety rating, MCS-150 date, phone / email / physical and mailing address, legal / DBA name and fleet size.
+
+- A snapshot is appended only when a known value differs from the last known value. Identical re-observations only advance `latest_observed_at` and `observation_count`; a cached replay or stale fallback (not newer than the latest observation) records nothing.
+- A dataset that did not answer is `null` in the snapshot and never counts as a change.
+- Each change is an event bounded by `previous_observed_at` (last observation with the old value) and `observed_at`. History starts at the first observation and is never back-filled: with one snapshot the API says so (`snapshot_count: 1`, `transition_count: 0`, "Observation started … 0 transitions observed so far").
+- SQLite triggers reject `UPDATE` / `DELETE` on snapshots and change events. The tables are created with `CREATE … IF NOT EXISTS` on start, so existing databases migrate in place.
+
+**Shared-contact linkage index** (`app/linkage.py`, tables `linkage_entities`, `linkage_keys`). Each indexed USDOT contributes normalized keys: 10-digit NANP phone (`phone`, `cell_phone`, `fax`), the full lower-cased email, and `STREET|CITY|ST|ZIP5` for the physical and mailing address. A lookup returns the other USDOT records sharing a key, with `matched_on`, `matched_fields`, `linked_dot`, `linked_legal_name`, `linked_status`, `linked_oos_in_effect`, `linked_revoked`, and `suppressed_shared_hubs_count`.
+
+- Never keyed: invalid / fictitious phones (`555` exchange, repeated or sequential digits), placeholder emails (`none@`, `@example.com`), PO boxes, PMBs, `c/o`, registered / process-agent and general-delivery addresses, and addresses without a house number.
+- Generic filing-agent email domains (BOC-3, process-agent, permit and filing services) and any identifier held by more than `LINKAGE_HUB_FANOUT` (default 6) USDOT records are reported as suppressed hubs, not links.
+- Free webmail (`gmail.com`, `yahoo.com`, `outlook.com`, …) only matches on the exact full address, like any email. Domains are never linked.
+- Within a batch every row is indexed before any row is linked, so links do not depend on input order.
+
+| Rule Code | Condition | Points | Severity |
+|---|---|---:|---|
+| `OBSERVED_BIPD_LAPSE` | BIPD status observed moving to cancelled / pending / unfiled within 12 months | +12 | High |
+| `OBSERVED_OOS_ORDER` | New federal OOS order observed within 12 months | +12 | High |
+| `OBSERVED_AUTHORITY_LOSS` | Authority observed moving Active → Inactive / Pending within 12 months | +12 | High |
+| `OBSERVED_USDOT_DEACTIVATION` | USDOT status observed moving from Active within 12 months | +12 | High |
+| `OBSERVED_BIPD_LIMIT_DROP` | Latest BIPD limit observed falling within 12 months | +6 | Moderate |
+| `OBSERVED_SAFETY_DOWNGRADE` | Safety rating observed falling to Conditional / Unsatisfactory | +6 | Moderate |
+| `OBSERVED_NEW_SUSPENSION_ORDER` | New involuntary suspension order observed | +6 | Moderate |
+| `OBSERVED_CONTACT_CHURN` | 2+ phone / email / address changes observed in 180 days | +5 | Moderate |
+| `CHAMELEON_LINK_OUT_OF_SERVICE` | Shares a phone or exact email with a carrier under an unrescinded OOS order | +30 | High |
+| `CHAMELEON_LINK_REVOKED` | Shares a phone or exact email with a carrier whose authority is inactive / revoked | +20 | High |
+| `CHAMELEON_LINK_INACTIVE` | Shares a phone or exact email with an inactive USDOT registered before this one | +8 | Moderate |
+| `CHAMELEON_ADDRESS_ONLY_LINK` | Same street address as an adverse carrier (shown, not scored) | 0 | Info |
+
+Only the strongest chameleon rule fires. None of these rules void credits or count as a screening check, so the OOS `CRITICAL` floor (T-033) and the `INCOMPLETE` verdict (T-034) behave exactly as before.
+
+```bash
+# Re-check every observed USDOT and record what changed (cron this; deterministic USDOT order).
+python -m app.snapshot_refresh --limit 5000 --pause 1.0
+python -m app.snapshot_refresh --source cached --limit 25000   # start history for pSEO-seeded rows
+python -m app.snapshot_refresh --dot 264184 --dot 3919006
+
+# Build the linkage index from the full census CSV export (streamed, flat memory: a 500k-row
+# file indexes in ~18 s at ~52 MB peak RSS), then the local cache, then OOS flags.
+python -m app.linkage_index --census-csv census.csv --chunk 5000
+python -m app.linkage_index --from-cache --oos-csv p2mt-9ige.csv --stats
+```
+
+Settings: `HISTORY_ENABLED` (default on), `LINKAGE_ENABLED` (default on), `LINKAGE_HUB_FANOUT` (2-100, default 6). A cached lookup that records nothing new costs one extra read-only SQLite connection (~0.4 ms).
+
 ## Local Development
 
 ```bash

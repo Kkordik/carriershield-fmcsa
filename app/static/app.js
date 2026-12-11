@@ -261,4 +261,54 @@
       }
     });
   }
+
+  // ---------------------------------------------------------------------------
+  // Carrier page: filter chips on the observed-history ledger and shared contacts.
+  // Without JS the chips stay hidden and every row is listed.
+  // ---------------------------------------------------------------------------
+  function wireFilter(bar, items, matches, emptyEl) {
+    if (!bar || !items.length) {
+      return;
+    }
+    var chips = Array.prototype.slice.call(bar.querySelectorAll("[data-filter]"));
+    bar.hidden = false;
+    chips.forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        var key = chip.getAttribute("data-filter");
+        var shown = 0;
+        chips.forEach(function (c) { c.setAttribute("aria-pressed", c === chip ? "true" : "false"); });
+        items.forEach(function (item) {
+          var ok = key === "all" || matches(item, key);
+          item.hidden = !ok;
+          if (ok) {
+            shown += 1;
+          }
+        });
+        if (emptyEl) {
+          emptyEl.hidden = shown !== 0;
+        }
+      });
+    });
+  }
+
+  var ledgerList = document.querySelector("[data-ledger-list]");
+  if (ledgerList) {
+    wireFilter(
+      document.querySelector("[data-ledger-filter]"),
+      Array.prototype.slice.call(ledgerList.querySelectorAll("[data-cat]")),
+      function (item, key) {
+        return key === "adverse" ? item.getAttribute("data-dir") === "adverse" : item.getAttribute("data-cat") === key;
+      },
+      document.querySelector("[data-ledger-none]")
+    );
+  }
+  var linkList = document.querySelector("[data-link-list]");
+  if (linkList) {
+    wireFilter(
+      document.querySelector("[data-link-filter]"),
+      Array.prototype.slice.call(linkList.querySelectorAll("[data-adverse]")),
+      function (item) { return item.getAttribute("data-adverse") === "true"; },
+      null
+    );
+  }
 })();

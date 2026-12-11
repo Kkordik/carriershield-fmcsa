@@ -46,6 +46,7 @@ from app.identifiers import (
 from app.models import (
     BatchRequest,
     BatchResponse,
+    CarrierHistory,
     CarrierProfile,
     CarrierResponse,
     HealthDatabaseInfo,
@@ -296,6 +297,32 @@ def _build_carrier_jsonld(carrier: CarrierProfile, canonical_url: str) -> dict[s
             "addressCountry": carrier.phy_country or "US",
         }
     return org
+
+
+def _history_axis(history: CarrierHistory) -> dict[str, Any]:
+    """Tick positions (0-100) of observed transitions on the observation-window axis.
+
+    Pure SVG presentation data (x attributes), so the page stays strict-CSP safe.
+    """
+    def ts(iso: str | None) -> float | None:
+        if not iso:
+            return None
+        try:
+            return datetime.fromisoformat(iso).timestamp()
+        except ValueError:
+            return None
+
+    start, end = ts(history.observation_window_start), ts(history.latest_observed_at)
+    ticks: list[dict[str, Any]] = []
+    if start is not None and end is not None:
+        span = max(end - start, 1.0)
+        for t in history.transitions:
+            at = ts(t.observed_at)
+            if at is None:
+                continue
+            x = round(2 + 96 * min(1.0, max(0.0, (at - start) / span)), 2)
+            ticks.append({"x": x, "direction": t.direction})
+    return {"ticks": ticks, "single": history.snapshot_count <= 1}
 
 
 def _parse_batch_textarea(raw_text: str) -> list[str]:
@@ -739,6 +766,9 @@ def create_app(
                 "out_of_service": result.out_of_service,
                 "authority": result.authority,
                 "operating_status": result.operating_status,
+                "history": result.history,
+                "history_axis": _history_axis(result.history),
+                "linkage": result.linkage,
                 "void_codes": void_codes_attr(),
                 "tiers": tiers_attr(),
                 "jsonld_org": jsonld_org,

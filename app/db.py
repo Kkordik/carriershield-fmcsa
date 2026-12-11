@@ -55,6 +55,88 @@ _CARRIER_CACHE_INDEXES: tuple[str, ...] = (
 
 _BACKFILL_CHUNK = 500
 
+# T-028: longitudinal history + shared-contact linkage index. Every statement is
+# CREATE ... IF NOT EXISTS, so an existing database gains the tables on first start
+# and no existing row is touched.
+_MOAT_SCHEMA = """
+-- One row per stored snapshot. A snapshot is written only when an observed value
+-- differs from the last known one; identical re-observations only bump the counters
+-- in carrier_observation. Never updated or deleted (see triggers below).
+CREATE TABLE IF NOT EXISTS carrier_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dot_number TEXT NOT NULL,
+    observed_at REAL NOT NULL,
+    fingerprint TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'lookup'
+);
+CREATE INDEX IF NOT EXISTS idx_carrier_snapshots_dot
+    ON carrier_snapshots (dot_number, observed_at);
+
+-- One row per field transition between two consecutive snapshots.
+CREATE TABLE IF NOT EXISTS carrier_change_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dot_number TEXT NOT NULL,
+    observed_at REAL NOT NULL,
+    previous_observed_at REAL,
+    from_snapshot_id INTEGER,
+    to_snapshot_id INTEGER NOT NULL,
+    field TEXT NOT NULL,
+    category TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_carrier_change_events_dot
+    ON carrier_change_events (dot_number, observed_at);
+
+-- Per-USDOT observation window (the only mutable history table).
+CREATE TABLE IF NOT EXISTS carrier_observation (
+    dot_number TEXT PRIMARY KEY,
+    observation_window_start REAL NOT NULL,
+    latest_observed_at REAL NOT NULL,
+    snapshot_count INTEGER NOT NULL DEFAULT 0,
+    observation_count INTEGER NOT NULL DEFAULT 0,
+    last_snapshot_id INTEGER,
+    last_known_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_carrier_observation_latest
+    ON carrier_observation (latest_observed_at);
+
+CREATE TRIGGER IF NOT EXISTS carrier_snapshots_no_update
+    BEFORE UPDATE ON carrier_snapshots
+    BEGIN SELECT RAISE(ABORT, 'carrier_snapshots is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS carrier_snapshots_no_delete
+    BEFORE DELETE ON carrier_snapshots
+    BEGIN SELECT RAISE(ABORT, 'carrier_snapshots is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS carrier_change_events_no_update
+    BEFORE UPDATE ON carrier_change_events
+    BEGIN SELECT RAISE(ABORT, 'carrier_change_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS carrier_change_events_no_delete
+    BEFORE DELETE ON carrier_change_events
+    BEGIN SELECT RAISE(ABORT, 'carrier_change_events is append-only'); END;
+
+-- Linkage index: one entity per USDOT, one key per normalized identifier.
+CREATE TABLE IF NOT EXISTS linkage_entities (
+    dot_number TEXT PRIMARY KEY,
+    legal_name TEXT NOT NULL DEFAULT '',
+    status_code TEXT NOT NULL DEFAULT '',
+    add_date TEXT,
+    oos_in_effect INTEGER,
+    revoked INTEGER,
+    source TEXT NOT NULL DEFAULT '',
+    indexed_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS linkage_keys (
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    dot_number TEXT NOT NULL,
+    field TEXT NOT NULL,
+    PRIMARY KEY (kind, value, dot_number, field)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_linkage_keys_dot ON linkage_keys (dot_number);
+"""
+
 
 def _clean_text(raw: Any) -> str:
     return str(raw).strip() if raw is not None else ""
@@ -197,6 +279,18 @@ class Database:
                 self._backfill_pseo_columns(conn)
             for statement in _CARRIER_CACHE_INDEXES:
                 conn.execute(statement)
+            conn.executescript(_MOAT_SCHEMA)
+
+    @contextmanager
+    def session(self) -> Iterator[sqlite3.Connection]:
+        """One connection + transaction (committed on success) for the history and
+        linkage modules, which keep their SQL next to their own logic."""
+        with self._session() as conn:
+            yield conn
+
+    @property
+    def is_memory(self) -> bool:
+        return self._is_memory
 
     @staticmethod
     def _backfill_pseo_columns(conn: sqlite3.Connection) -> None:
