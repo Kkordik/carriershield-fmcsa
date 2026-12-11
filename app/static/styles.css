@@ -293,6 +293,8 @@ button.fx-btn:hover { background: rgba(236, 230, 218, .06); }
 .fs-plan li { display: flex; gap: 10px; align-items: baseline; }
 .fs-plan li::before { content: ""; width: 7px; height: 7px; background: var(--pa); flex: none; transform: translateY(-1px); }
 .fs-plan-lead { color: var(--mu); max-width: 40ch; }
+.fs-plan-planned li { color: var(--mu); }
+.fs-plan-planned li::before { background: transparent; border: 1px solid var(--mu); }
 .fs-plan .btns { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: auto; }
 .fs-plan .btns span { font: 500 11.5px var(--mono); color: var(--mu); }
 .fs-lead { display: grid; gap: 10px; }

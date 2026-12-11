@@ -56,7 +56,7 @@
 ### Header (`base.html`)
 - Sticky clean translucent white bar (`backdrop-filter: blur(10px)`, `rgba(255,255,255,0.88)`, `1px solid #E2E8F0`), height `60px` desktop (`56px` top row + compact `38px` nav strip on `<640px`).
 - Crisp geometric inline SVG shield mark + `CarrierShield` + subtle `by VelaGrid` tag.
-- Nav: `Lookup`, `Batch Screener`, `API Docs` + tactile emerald CTA `Pro · $49/mo`.
+- Nav: `Lookup`, `Batch Screener`, `API Docs` + tactile emerald CTA `Pro waitlist` (Pro is planned, not live).
 
 ### Section 1: Hero (50/50 split on subtle dot-grid backdrop)
 - **Left:**
@@ -96,7 +96,7 @@
   - Eyebrow: `AUTOMATION & BATCH`
   - Headline: **`Screen 1 carrier or 500 via API.`**
   - Short line: `Drop carrier checks into your TMS, Slack bot, or onboarding queue.`
-  - 3 crisp dark stat pills: `20 free / 500 Pro` · `JSON & CSV` · `OpenAPI 3.1`
+  - 3 crisp dark stat pills: `20 free / 500 Pro planned` · `JSON & CSV` · `OpenAPI 3.1`
   - Buttons: emerald `Open Batch Screener →` (`/batch`) + ghost `API Docs` (`/docs`).
 - **Right (58%) — Interactive Terminal Explorer:**
   - Crisp macOS/app terminal chrome with **3 tabs**: **`cURL`** · **`Python`** · **`Live JSON`** + right-side **`▶ Run Live`** button & **`Copy`** button (with animated `Copied ✓` state).
@@ -104,11 +104,11 @@
 
 ### Section 4: Compact Pricing Comparison + Pro Early Access (`#pricing` & `#pro-access`)
 - **2-column balanced layout** (no vertical sprawl!):
-  - **Left:** Tight 5-row comparison table (`CarrierShield Pro $49/mo` highlighted cleanly in emerald tint vs `Carrier411 $149–$249/mo`) — concise 2–4 word cells (`Free, no login`, `Every rule shown`, `20 free · 500 Pro`, `Included REST API`, `Cancel anytime`).
-  - **Right:** Tactile elevated **Pro Early Access** card (`#pro-access`):
+  - **Left:** Tight 5-row comparison table (`CarrierShield Pro $49/mo (planned)` highlighted cleanly in emerald tint vs `Carrier411 $149–$249/mo`) — concise 2–4 word cells (`Free, no login`, `Every rule shown`, `20 free · 500 Pro planned`, `Included REST API`, `Cancel anytime`).
+  - **Right:** Tactile elevated **Pro waitlist** card (`#pro-access`):
     - Compact 3-step horizontal chip strip: `1. Email` → `2. Reply <24h` → `3. Activate`
     - Form (keeps exact field names `email`, `company`, `monthly_volume`, `website` honeypot, `data-lead-form` hook, `POST /api/v1/leads`)
-    - Full-width emerald button `Request Pro Access` + crisp micro-trust line: `No card · Direct FMCSA data · Cancel anytime`.
+    - Full-width emerald button `Join the Pro waitlist` + crisp micro-trust line: `No card · nothing billed`.
 - Compact 1-line verification disclaimer + sleek footer.
 
 ---

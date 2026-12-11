@@ -513,13 +513,10 @@
 
     <div class="watch-panel" id="watchlist">
       <div class="watch-copy">
-        <span class="eyebrow">Pro watchlist · waitlist</span>
+        <span class="eyebrow">Pro watchlist · planned</span>
         <h2>Monitor USDOT {{ carrier.dot_number }}</h2>
-        <p>Join the waitlist for alerts when <strong>{{ carrier.legal_name }}</strong> goes inactive, refiles its MCS-150, or changes contact or fleet details.</p>
-        <p class="watch-honest mono">Not live yet · onboarding by request</p>
-        {% if pro_checkout_url %}
-        <a href="{{ pro_checkout_url }}" class="text-link" rel="noopener noreferrer">Pro checkout ($49/mo) →</a>
-        {% endif %}
+        <p>Automated monitoring is planned. Join the waitlist to hear when alerts ship for <strong>{{ carrier.legal_name }}</strong> going inactive, refiling its MCS-150, or changing contact or fleet details.</p>
+        <p class="watch-honest mono">Not live yet · nothing billed · re-check this page for current data</p>
       </div>
 
       <form class="form-stack watch-form" data-lead-form action="/api/v1/leads" method="post">
@@ -539,7 +536,7 @@
           <input id="watch-company" name="company" type="text" class="input" maxlength="120" autocomplete="organization" placeholder="Your brokerage">
         </div>
         <button type="submit" class="btn btn-solid btn-block">Join waitlist for USDOT {{ carrier.dot_number }}</button>
-        <p class="micro-trust mono">No card · reply &lt; 24 h</p>
+        <p class="micro-trust mono">No card · nothing billed</p>
       </form>
     </div>
 

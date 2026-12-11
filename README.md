@@ -6,10 +6,21 @@ Instant U.S. DOT / FMCSA motor carrier verification, deterministic **Double-Brok
 
 Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census, federal out-of-service orders, operating-authority status, BIPD insurance filings, authority suspension orders, and 24-month crash records) — delivering auditable, zero-hallucination carrier verdicts through a zero-maintenance hosted web UI, REST API, batch screener, and MCP server.
 
+## What is live vs planned
+
+| Live now (Public Beta, free) | Planned (Pro waitlist, not built, not billed) |
+|---|---|
+| Instant USDOT / MC lookup with rule-by-rule risk score | 500-carrier batches (planned) |
+| 20-row batch with full supplemental screening + CSV export | Automated watchlist monitoring and alerts (planned) |
+| Free public REST API (`/api/v1`, 60 req/min per IP) | Paid Pro API keys with an SLA (planned) |
+| Open-source MCP server ([`carriershield-mcp`](https://github.com/velagridlabs/carriershield-mcp)) | |
+
+Pro copy on the site, in `llms.txt` and here must keep the planned items labelled as Waitlist / Planned until they ship (`tests/test_positioning_honesty.py`).
+
 ## Features
 
-- **SSR B2B Web UI (`/`)**: Instant USDOT or carrier name search, 3 live USDOT examples, Carrier411 price/capability comparison (`$49/mo` vs `$149–$249/mo`), and Pro API / Watchlist lead capture.
-- **Programmatic SEO Carrier Pages (`/carrier/{dot_number}`)**: Dynamic `<title>`, meta description, canonical URL, `Organization` JSON-LD, deterministic Risk Score breakdown, complete FMCSA authority/fleet/cargo profile, Export JSON, and Pro Watchlist signup.
+- **SSR B2B Web UI (`/`)**: Instant USDOT or carrier name search, 3 live USDOT examples, a Live-now vs Planned plan comparison, and a Pro waitlist form (Pro is planned, not live; nothing is billed).
+- **Programmatic SEO Carrier Pages (`/carrier/{dot_number}`)**: Dynamic `<title>`, meta description, canonical URL, `Organization` JSON-LD, deterministic Risk Score breakdown, complete FMCSA authority/fleet/cargo profile, Export JSON, and a waitlist form for the planned watchlist alerts.
 - **Batch USDOT Screener (`/batch`)**: Paste or upload (CSV/TSV, header optional) up to 20 USDOT or MC numbers for one-shot batch FMCSA screening and RFC-4180 CSV export (with spreadsheet formula-injection neutralization). Lines without a valid number are skipped and named, never fatal.
 - **Messy identifiers everywhere (`app/identifiers.py`)**: search, `/carrier/*`, `/api/v1/carrier/*`, `/batch` and `/api/v1/batch` share one grammar: `USDOT#264184`, `USDOT 264184`, `DOT: 264184`, `US DOT 264184`, `000264184`, `264184.0`, `264,184`, and dockets `MC-133655` / `MC#133655` / `MC - 133655` / `MX-…` / `FF-…` (resolved to the USDOT through census `docket1-3`, ranked like the Actor). Pasted CSV rows (`"264184","ACME LLC"`, `ACME LLC,264184`, `USDOT#264184, MC-133655`) pick one carrier per row. Bare digits in the search box are also tried as an MC docket; they open a carrier only when they match a USDOT, and a docket-only match is listed with a "No carrier has USDOT …" note. Every value is re-checked as 1-9 (USDOT) / 1-8 (docket) ASCII digits before any SoQL query.
 - **Production REST API (`/docs`)**:
@@ -17,7 +28,7 @@ Grounded in authoritative U.S. DOT / FMCSA federal compliance registries (census
   - `GET /api/v1/carrier/{dot_number}` — Single carrier profile + risk breakdown, enriched in parallel with FMCSA insurance filings (`c5y8-a4uz`), authority suspension orders (`wb4f-neki`), 24-month crash history (`aayw-vxb3`), federal out-of-service orders (`p2mt-9ige`) and operating-authority status (`inys-ebih`). `operating_status` gives one broker-facing status that is never "Active" while an out-of-service order is in effect. Per-dataset status is in `datasets`; a failing dataset is reported `unavailable`, never fails the lookup and never adds risk points. Schemas and rule calibration: [`docs/SOCRATA_SCHEMAS.md`](docs/SOCRATA_SCHEMAS.md)
   - `GET /api/v1/search?q=...&state=...&limit=20` — Hardened carrier search by name, USDOT or MC docket (identifier results carry `matched_on`)
   - `POST /api/v1/batch` — Up to 20 distinct carriers per request: `dot_numbers` (strings or integers, any messy form, MC dockets included) and/or `text` (pasted lines or a CSV table). The response adds `invalid` (skipped inputs), `resolved_dockets` and `duplicates_removed`. Every row, cold or cached, runs the full supplemental suite like a single lookup: OOS orders and operating authority in two bulk queries (per-USDOT fallback if a bulk query fails), plus insurance, suspensions and crashes per USDOT, at most `BATCH_SUPPLEMENTAL_CONCURRENCY` (default 5) carriers at a time, each dataset bounded by `SUPPLEMENTAL_TIMEOUT_SECONDS` and the whole batch by `BATCH_SUPPLEMENTAL_DEADLINE_SECONDS` (default 20). Results are written through to the SQLite cache, so repeat lookups make no Socrata calls. Each row carries `screening_status` (`complete` / `incomplete`), `checks_status` (`checked` / `not_checked` per dataset) and `missing_checks`; the response totals `screening_complete` / `screening_incomplete`
-  - `POST /api/v1/leads` — Rate-limited Pro API & Watchlist lead capture (supports optional `PRO_CHECKOUT_URL`)
+  - `POST /api/v1/leads` — Rate-limited Pro and watchlist waitlist signup (nothing is billed; Pro is planned)
 - **SEO & AI Discovery**: `/robots.txt`, dynamic `/sitemap.xml` (populated from cached/viewed carriers), and `/llms.txt`.
 - **Programmatic SEO**: `/carriers` state directory and `/carriers/{ST}` hubs (active carriers, largest fleets first, 50 per page), a sharded `/sitemap-index.xml` → `/sitemaps/core.xml` + `/sitemaps/carriers-{n}.xml` (5,000 URLs per shard, ordered by USDOT), and IndexNow support (`/{INDEXNOW_KEY}.txt`).
 - **Security Hardening**: Strict SoQL input whitelisting & escaping, Jinja2 `autoescape=True`, safe JSON-LD serialization, strict CSP (`script-src 'self'`), security headers, token-bucket rate limiting, salted IP hashing, and non-root Docker runtime.

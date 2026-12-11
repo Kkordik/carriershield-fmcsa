@@ -403,7 +403,6 @@ class LeadRequest(BaseModel):
 class LeadResponse(BaseModel):
     status: Literal["ok"] = "ok"
     message: str
-    checkout_url: str | None = None
 
 
 class HealthDatabaseInfo(BaseModel):

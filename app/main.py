@@ -168,6 +168,19 @@ def _build_templates() -> Jinja2Templates:
     return Jinja2Templates(env=env)
 
 
+def _lead_message(dot_number: str | None) -> str:
+    """Waitlist acknowledgement. Pro is planned, not live, so never promise access or billing."""
+    if dot_number:
+        return (
+            f"You're on the waitlist for USDOT {dot_number}. Automated watchlist alerts are planned and "
+            "not live yet; nothing is billed. We will email you when monitoring launches."
+        )
+    return (
+        "You're on the CarrierShield Pro waitlist. Pro (500-carrier batches, watchlist alerts, API keys) "
+        "is planned and not live yet; nothing is billed. We will email you when it launches."
+    )
+
+
 def _is_trusted_proxy_peer(host: str | None) -> bool:
     if not host:
         return False
@@ -543,10 +556,7 @@ def create_app(
 
         # Silently acknowledge honeypot bot submissions without saving to DB
         if lead.website:
-            return LeadResponse(
-                message="Thank you. Your CarrierShield Pro request has been received.",
-                checkout_url=cfg.pro_checkout_url or None,
-            )
+            return LeadResponse(message=_lead_message(lead.dot_number))
 
         client_ip = _get_client_ip(request, cfg)
         ip_digest = hash_ip(client_ip, cfg.ip_hash_salt)
@@ -559,15 +569,7 @@ def create_app(
             ip_hash=ip_digest,
         )
 
-        msg = (
-            f"Watchlist request logged for USDOT {lead.dot_number}. We will reach out shortly with Pro activation details."
-            if lead.dot_number
-            else "Early access request received! Our team at VelaGrid will follow up with your CarrierShield Pro API credentials."
-        )
-        return LeadResponse(
-            message=msg,
-            checkout_url=cfg.pro_checkout_url or None,
-        )
+        return LeadResponse(message=_lead_message(lead.dot_number))
 
     # =========================================================================
     # SSR Web UI & Programmatic SEO Routes
@@ -586,7 +588,6 @@ def create_app(
             context={
                 "canonical_url": f"{cfg.public_base_url}/",
                 "public_base_url": cfg.public_base_url,
-                "pro_checkout_url": cfg.pro_checkout_url,
                 "us_states": US_STATES,
                 "disclaimer": RISK_DISCLAIMER,
                 "presets": presets,
@@ -746,7 +747,6 @@ def create_app(
                     if (hub_code := normalize_state_code(result.carrier.phy_state or ""))
                     else None
                 ),
-                "pro_checkout_url": cfg.pro_checkout_url,
             },
         )
 
@@ -1124,6 +1124,19 @@ def create_app(
         content = f"""# CarrierShield by VelaGrid
 
 > Instant U.S. DOT / FMCSA motor carrier verification, deterministic double-brokering risk scoring (0-100), batch USDOT screening, and REST API.
+
+## Availability (Public Beta)
+Live now, free:
+- Instant USDOT / MC carrier lookup with the full rule-by-rule risk score
+- Batch screening of up to 20 carriers per run, every row with full supplemental screening, plus CSV export
+- Free public REST API (`/api/v1`, 60 requests/min per IP, no key required)
+- Open-source MCP server: https://github.com/velagridlabs/carriershield-mcp
+
+Planned (Pro waitlist; not built yet and nothing is billed):
+- 500-carrier batches
+- Automated watchlist monitoring and alerts
+- Paid Pro API keys with an SLA
+- Do not describe these planned items as available.
 
 ## Canonical Base URL
 {cfg.public_base_url}

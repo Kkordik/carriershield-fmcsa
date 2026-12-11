@@ -108,7 +108,6 @@ class Settings:
     database_path: str = "./data/carriershield.db"
     cache_ttl_hours: float = 12.0
     search_cache_ttl_hours: float = 1.0
-    pro_checkout_url: str = ""
     ip_hash_salt: str = field(default="carriershield-velagrid-salt", repr=False)
     rate_limit_api_rpm: int = 60
     rate_limit_batch_rpm: int = 15
@@ -152,7 +151,6 @@ class Settings:
             or "./data/carriershield.db",
             cache_ttl_hours=_env_float("CACHE_TTL_HOURS", 12.0),
             search_cache_ttl_hours=_env_float("SEARCH_CACHE_TTL_HOURS", 1.0),
-            pro_checkout_url=os.getenv("PRO_CHECKOUT_URL", "").strip(),
             ip_hash_salt=os.getenv("IP_HASH_SALT", "carriershield-velagrid-salt").strip()
             or "carriershield-velagrid-salt",
             rate_limit_api_rpm=_env_int("RATE_LIMIT_API_RPM", 60),

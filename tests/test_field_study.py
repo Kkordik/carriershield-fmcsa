@@ -104,7 +104,7 @@ def test_homepage_field_study_hero_and_sections() -> None:
     # The hero lookup is a real search form.
     assert re.search(r'<form class="fs-form" action="/search" method="get"', html)
     # Pro is framed as a waitlist, not as a live product.
-    assert "Pro · $49/mo · waitlist" in html and 'action="/api/v1/leads"' in html
+    assert "Pro · planned · waitlist" in html and 'action="/api/v1/leads"' in html
     lowered = html.lower()
     for phrase in BANNED_PHRASES:
         assert phrase not in lowered, phrase

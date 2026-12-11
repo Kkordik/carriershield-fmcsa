@@ -105,18 +105,19 @@
 </section>
 
 <section class="fs-sec" id="pricing">
-  <div class="fs-sh"><h2>Flat pricing.<br>No contracts.</h2><p>Legacy portals run $149–$249 a month.</p></div>
+  <div class="fs-sh"><h2>Free in beta.<br>Pro is planned.</h2><p>Everything below “live now” works today. Pro is a waitlist: nothing is billed.</p></div>
   <div class="fs-plans">
     <div class="fs-plan">
-      <h3 class="mono">Free · live now</h3>
+      <h3 class="mono">Public Beta · live now</h3>
       <div class="pr">$0</div>
-      <ul><li>Single lookups, no login</li><li>20-carrier batch with CSV</li><li>REST API &amp; MCP, 60 req/min</li></ul>
+      <ul><li>Instant USDOT / MC lookup, no login</li><li>20-row batch, full screening, CSV</li><li>Free public REST API, 60 req/min</li><li>Open-source MCP server</li></ul>
       <div class="btns"><a class="btn btn-ghost" href="#field">Run a lookup</a></div>
     </div>
     <div class="fs-plan fs-plan-pro" id="pro-access">
-      <h3 class="mono">Pro · $49/mo · waitlist</h3>
-      <div class="pr">$49<small>/MO</small></div>
-      <p class="fs-plan-lead">Onboarding by request: 500-carrier batches and watchlist alerts.</p>
+      <h3 class="mono">Pro · planned · waitlist</h3>
+      <div class="pr">$49<small>/MO · PLANNED</small></div>
+      <p class="fs-plan-lead">Not built yet. Join the waitlist to hear when these ship:</p>
+      <ul class="fs-plan-planned"><li>Planned: 500-carrier batches</li><li>Planned: automated watchlist alerts</li><li>Planned: Pro API keys with an SLA</li></ul>
       <form class="fs-lead" data-lead-form action="/api/v1/leads" method="post">
         <div data-lead-status class="alert hidden" role="status" aria-live="polite"></div>
         <input type="hidden" name="source" value="homepage_pro_access">
@@ -136,14 +137,11 @@
           <option value="1,000-10,000 / mo">1,000 – 10,000</option>
           <option value="10,000+ / mo (API)">10,000+ (API)</option>
         </select>
-        <div class="btns"><button type="submit" class="btn btn-solid">Request Pro access</button><span class="mono">No card · reply &lt; 24 h</span></div>
-        {% if pro_checkout_url %}
-        <a href="{{ pro_checkout_url }}" class="text-link" rel="noopener noreferrer">Or upgrade now →</a>
-        {% endif %}
+        <div class="btns"><button type="submit" class="btn btn-solid">Join the Pro waitlist</button><span class="mono">No card · nothing billed</span></div>
       </form>
     </div>
   </div>
-  <p class="fs-note mono">Carrier411 lists $149–$249/mo · verify current pricing with the vendor.</p>
+  <p class="fs-note mono">Planned Pro price, not yet charged · Carrier411 lists $149–$249/mo · verify current pricing with the vendor.</p>
   <details class="fineprint">
     <summary>Verification disclaimer</summary>
     <p>{{ disclaimer }}</p>

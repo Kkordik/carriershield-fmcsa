@@ -5,7 +5,7 @@
 
 
   // ---------------------------------------------------------------------------
-  // 1. Pro Early Access & Carrier Watchlist lead forms
+  // 1. Pro & Carrier Watchlist waitlist forms (planned features; nothing is billed)
   // ---------------------------------------------------------------------------
   document.querySelectorAll("form[data-lead-form]").forEach(function (form) {
     form.addEventListener("submit", async function (event) {
@@ -49,17 +49,6 @@
           if (statusEl) {
             statusEl.className = "alert alert-success";
             statusEl.textContent = data.message || "Request received.";
-            if (data.checkout_url) {
-              var linkWrap = document.createElement("div");
-              linkWrap.className = "mt-12";
-              var anchor = document.createElement("a");
-              anchor.href = data.checkout_url;
-              anchor.className = "btn btn-primary btn-sm";
-              anchor.rel = "noopener noreferrer";
-              anchor.textContent = "Continue to Pro Checkout";
-              linkWrap.appendChild(anchor);
-              statusEl.appendChild(linkWrap);
-            }
           }
           form.reset();
         }

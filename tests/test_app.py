@@ -350,7 +350,6 @@ def _build_test_client(
     *,
     upstream_status: int = 200,
     rate_limit_leads_rpm: int = 5,
-    pro_checkout_url: str = "https://checkout.example.com/carriershield-pro",
     supplemental: dict[str, Any] | None = None,
 ) -> tuple[TestClient, dict[str, int]]:
     """Mocked app. Census (az4n-8mr2) calls are counted in ``upstream_calls``; the
@@ -436,7 +435,6 @@ def _build_test_client(
         public_base_url="https://carriershield.velagridlabs.com",
         database_path=":memory:",
         cache_ttl_hours=12.0,
-        pro_checkout_url=pro_checkout_url,
         rate_limit_api_rpm=100,
         rate_limit_batch_rpm=30,
         rate_limit_leads_rpm=rate_limit_leads_rpm,
@@ -520,14 +518,14 @@ class TestAPIEndpoints:
             )
             assert too_many.status_code == 422
 
-    def test_leads_api_validation_honeypot_checkout_and_rate_limit(self) -> None:
+    def test_leads_api_validation_honeypot_waitlist_and_rate_limit(self) -> None:
         client, _ = _build_test_client(rate_limit_leads_rpm=2)
         with client:
             # Invalid email rejected
             bad = client.post("/api/v1/leads", json={"email": "not-an-email"})
             assert bad.status_code == 422
 
-            # Valid lead stored with checkout_url
+            # Valid lead stored; Pro is a waitlist, so no checkout link is ever returned
             ok = client.post(
                 "/api/v1/leads",
                 json={
@@ -539,7 +537,8 @@ class TestAPIEndpoints:
             assert ok.status_code == 200
             body = ok.json()
             assert body["status"] == "ok"
-            assert body["checkout_url"] == "https://checkout.example.com/carriershield-pro"
+            assert "checkout_url" not in body
+            assert "waitlist" in body["message"] and "nothing is billed" in body["message"]
             assert client.app.state.db.count_leads() == 1
 
             # Third request within 1 minute hits rate limit (rpm=2; bad+ok consumed 2 tokens)
@@ -592,7 +591,7 @@ class TestSSRAndSecurity:
             html = resp.text
             assert "CarrierShield" in html
             assert "Carrier411" in html
-            assert "$49/mo" in html
+            assert "$49<small>/MO · PLANNED</small>" in html
             assert "/carrier/264184" in html
             assert resp.headers["X-Content-Type-Options"] == "nosniff"
             assert resp.headers["X-Frame-Options"] == "DENY"
