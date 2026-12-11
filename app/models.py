@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictFloat, StrictInt, StrictStr, field_validator, model_validator
 
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,63}$")
@@ -320,6 +320,8 @@ class SearchResultItem(BaseModel):
     out_of_service_date: str | None = None
     authority_status: AuthorityState = "UNKNOWN"
     operating_status_label: str | None = None
+    # Identifier searches: what this row matched ("USDOT 264184" or "MC-133655").
+    matched_on: str | None = None
 
 
 class SearchResponse(BaseModel):
@@ -332,7 +334,22 @@ class SearchResponse(BaseModel):
 
 
 class BatchRequest(BaseModel):
-    dot_numbers: list[str] = Field(..., min_length=1, max_length=20)
+    """USDOT / MC numbers as a list, pasted text (lines or a CSV/TSV table), or both.
+
+    Each list entry may be a messy identifier (``"USDOT#264184"``, ``"MC-133655"``,
+    ``264184``) or a whole CSV line. Up to 20 distinct carriers per run.
+    """
+
+    dot_numbers: list[StrictStr | StrictInt | StrictFloat] | None = Field(
+        default=None, max_length=500
+    )
+    text: str | None = Field(default=None, max_length=60000)
+
+    @model_validator(mode="after")
+    def _require_input(self) -> "BatchRequest":
+        if not self.dot_numbers and not (self.text and self.text.strip()):
+            raise ValueError("Provide dot_numbers (a list) or text (pasted lines or CSV).")
+        return self
 
 
 class BatchResponse(BaseModel):
@@ -344,6 +361,11 @@ class BatchResponse(BaseModel):
     # Rows whose every supplemental check answered vs rows marked incomplete.
     screening_complete: int = 0
     screening_incomplete: int = 0
+    # Input lines/cells that held no valid USDOT or docket number (skipped, not fatal).
+    invalid: list[str] = Field(default_factory=list)
+    # Docket label -> USDOT it resolved to, e.g. {"MC-133655": "264184"}.
+    resolved_dockets: dict[str, str] = Field(default_factory=dict)
+    duplicates_removed: int = 0
 
 
 class LeadRequest(BaseModel):

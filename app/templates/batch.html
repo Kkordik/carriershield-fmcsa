@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 
 {% block title %}Batch USDOT Carrier Screener (Up to 20 DOTs + CSV Export) | CarrierShield{% endblock %}
-{% block description %}Paste up to 20 USDOT numbers for instant FMCSA compliance and double-brokering risk screening with one-click CSV export.{% endblock %}
+{% block description %}Paste or upload up to 20 USDOT or MC numbers for instant FMCSA compliance and double-brokering risk screening with one-click CSV export.{% endblock %}
 
 {% block content %}
 <section class="page-head page-head-grid">
   <div class="container">
     <span class="eyebrow">Batch screener</span>
     <h1>Screen 20 carriers in one run.</h1>
-    <p class="page-lead">Paste USDOT numbers. Every row is checked against census, insurance, suspensions, crashes, out-of-service orders and operating authority — export as CSV.</p>
+    <p class="page-lead">Paste USDOT or MC numbers, or a spreadsheet. Every row is checked against census, insurance, suspensions, crashes, out-of-service orders and operating authority — export as CSV.</p>
   </div>
 </section>
 
@@ -20,20 +20,24 @@
         <div class="alert alert-error">{{ error_message }}</div>
         {% endif %}
 
-        <form action="/batch" method="post" class="form-stack" data-batch-form>
+        <form action="/batch" method="post" enctype="multipart/form-data" class="form-stack" data-batch-form>
           <div class="field">
             <div class="field-row">
-              <label for="batch-dots">USDOT numbers</label>
+              <label for="batch-dots">USDOT or MC numbers</label>
               <span class="limit-pills"><span class="limit-pill">Free · <span class="mono">20</span>/run</span><span class="limit-pill limit-pill-pro">Pro · <span class="mono">500</span>/run</span></span>
             </div>
             <textarea
               id="batch-dots"
               name="dot_numbers"
               class="textarea"
-              placeholder="264184&#10;239039&#10;80806&#10;21800"
-              required
+              placeholder="264184&#10;USDOT# 239039&#10;MC-133655&#10;80806,ACME TRUCKING LLC"
             >{{ raw_input or "" }}</textarea>
-            <p class="field-hint">One per line, or separated by commas or spaces.</p>
+            <p class="field-hint">One per line, or separated by commas or spaces. <span class="mono">USDOT#</span>, <span class="mono">DOT</span>, <span class="mono">MC-</span> labels, leading zeros and pasted spreadsheet rows are fine.</p>
+          </div>
+          <div class="field">
+            <label for="batch-file">Or upload a CSV</label>
+            <input id="batch-file" name="csv_file" type="file" class="file-input" accept=".csv,.tsv,.txt,text/csv,text/plain">
+            <p class="field-hint">We read the USDOT / DOT or MC column (header optional). Max 64 KB.</p>
           </div>
           <div class="action-row">
             <button type="submit" class="btn btn-solid">Run Batch Screening</button>
@@ -71,6 +75,12 @@
           <h2>Results <span class="count-chip mono">{{ batch_response.found }}/{{ batch_response.requested }}</span></h2>
           {% if batch_response.not_found %}
           <p class="muted small">Not found in FMCSA records: <span class="mono">{{ batch_response.not_found | join(", ") }}</span></p>
+          {% endif %}
+          {% if batch_response.resolved_dockets %}
+          <p class="muted small" data-resolved-dockets>Dockets matched: {% for label, dot in batch_response.resolved_dockets.items() %}<span class="mono">{{ label }} → {{ dot }}</span>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+          {% endif %}
+          {% if batch_response.invalid %}
+          <p class="muted small batch-skipped" data-invalid-inputs>Skipped (no USDOT or MC number): {% for bad in batch_response.invalid %}<span class="mono code-chip">{{ bad }}</span>{% endfor %}</p>
           {% endif %}
           {% if batch_response.results %}
           <p class="muted small" data-screening-summary data-complete="{{ batch_response.screening_complete }}" data-incomplete="{{ batch_response.screening_incomplete }}">Full screening: <span class="mono">{{ batch_response.screening_complete }}/{{ batch_response.found }}</span> rows · 6 checks each</p>

@@ -7,11 +7,11 @@
 <section class="page-head page-head-grid">
   <div class="container">
     <span class="eyebrow">Carrier search</span>
-    <h1>Find a carrier by USDOT or name.</h1>
+    <h1>Find a carrier by USDOT, MC or name.</h1>
     <form action="/search" method="get" class="search-bar" role="search" aria-label="Search FMCSA carriers">
       <label class="search-field">
         <svg class="icon search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
-        <input type="text" name="q" class="search-input" data-search-input value="{{ query or '' }}" placeholder="USDOT number or carrier name" required minlength="2" maxlength="80" autocomplete="off" aria-label="USDOT number or carrier name" aria-keyshortcuts="/">
+        <input type="text" name="q" class="search-input" data-search-input value="{{ query or '' }}" placeholder="USDOT, MC number or carrier name" required minlength="2" maxlength="80" autocomplete="off" aria-label="USDOT, MC number or carrier name" aria-keyshortcuts="/">
         <kbd class="kbd" aria-hidden="true">/</kbd>
       </label>
       <select name="state" class="search-state" aria-label="State filter">
@@ -36,7 +36,11 @@
       <div class="panel-head">
         <div>
           <h2>{{ search_response.count }} carrier{{ "" if search_response.count == 1 else "s" }} matching “{{ search_response.query }}”{% if search_response.state %} in {{ search_response.state }}{% endif %}</h2>
+          {% if match_note %}
+          <p class="section-sub" data-match-note>{{ match_note }}</p>
+          {% else %}
           <p class="section-sub">Open any USDOT for the full risk breakdown.</p>
+          {% endif %}
         </div>
       </div>
 
@@ -63,6 +67,9 @@
                 {% if row.dba_name %}
                 <div class="muted small">DBA: {{ row.dba_name }}</div>
                 {% endif %}
+                {% if row.matched_on %}
+                <div class="muted small" data-matched-on>Matched on <span class="mono">{{ row.matched_on }}</span></div>
+                {% endif %}
               </td>
               <td>
                 <span class="badge {% if row.out_of_service %}badge-inactive{% elif row.status_code == 'A' and row.out_of_service is none %}badge-moderate{% elif row.status_code == 'A' and row.authority_status not in ('INACTIVE', 'PENDING') %}badge-active{% else %}badge-inactive{% endif %}">
@@ -79,7 +86,7 @@
         </table>
       </div>
       {% else %}
-      <div class="alert alert-warn">No carriers matched. Try the exact USDOT number or a shorter name prefix.</div>
+      <div class="alert alert-warn">No carriers matched. Try the exact USDOT number, an MC number such as MC-133655, or a shorter name prefix.</div>
       {% endif %}
     </div>
     {% endif %}

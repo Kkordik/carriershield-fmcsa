@@ -385,6 +385,25 @@ def _build_test_client(
                 dots = [d.strip() for d in inside.split(",") if d.strip()]
                 rows = [store[d] for d in dots if d in store]
                 return httpx.Response(200, json=rows)
+            if "docket1prefix" in where:
+                # Docket resolution: (docketNprefix = 'MC' AND docketN in ('1','000001'))
+                wanted = {
+                    (int(slot), prefix, value.strip().strip("'"))
+                    for slot, prefix, values in re.findall(
+                        r"docket(\d)prefix = '([A-Z]+)' AND docket\1 in \(([^)]*)\)", where
+                    )
+                    for value in values.split(",")
+                }
+                rows = [
+                    rec
+                    for rec in store.values()
+                    if any(
+                        (n, str(rec.get(f"docket{n}prefix") or ""), str(rec.get(f"docket{n}") or ""))
+                        in wanted
+                        for n in (1, 2, 3)
+                    )
+                ]
+                return httpx.Response(200, json=rows)
             # Name prefix search simulation
             matches = []
             for rec in store.values():

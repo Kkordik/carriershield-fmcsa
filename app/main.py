@@ -8,7 +8,6 @@ import ipaddress
 import json
 import logging
 import posixpath
-import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -16,7 +15,7 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 import jinja2
-from fastapi import FastAPI, Form, HTTPException, Query, Request, Response
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -30,12 +29,19 @@ from app.db import Database, TokenBucketRateLimiter, hash_ip
 from app.field_study import DEFAULT_PRESET, presets_for, tiers_attr, void_codes_attr
 from app.field_study import RULES as FIELD_RULES
 from app.fmcsa import (
-    DOT_RE,
     FMCSAClient,
     FMCSANotFoundError,
     FMCSAUpstreamError,
     FMCSAValidationError,
     validate_dot_number,
+)
+from app.identifiers import (
+    ParsedBatch,
+    extract_search_identifier,
+    merge_batches,
+    parse_batch_entries,
+    parse_batch_text,
+    parse_identifier,
 )
 from app.models import (
     BatchRequest,
@@ -78,10 +84,10 @@ US_STATES: tuple[str, ...] = (
     "WY",
 )
 
-DOT_PREFIX_RE = re.compile(r"(?i)^(?:US)?DOT[\s#:.\-]*([0-9]{1,9})$")
-
-# Largest legitimate request is a 20-number batch or a lead form.
+# Largest legitimate request is a 20-carrier batch (pasted or a small CSV) or a lead form.
 MAX_REQUEST_BODY_BYTES = 64 * 1024
+MAX_BATCH_CARRIERS = 20
+MAX_INVALID_LISTED = 50
 
 STRICT_CSP = (
     "default-src 'self'; "
@@ -279,30 +285,37 @@ def _build_carrier_jsonld(carrier: CarrierProfile, canonical_url: str) -> dict[s
     return org
 
 
-def _extract_web_dot_redirect(raw_q: str) -> str | None:
-    cleaned = raw_q.strip()
-    if DOT_RE.match(cleaned):
-        normalized = cleaned.lstrip("0")
-        return normalized or None
-    match = DOT_PREFIX_RE.match(cleaned)
-    if match:
-        normalized = match.group(1).lstrip("0")
-        return normalized or None
+def _parse_batch_textarea(raw_text: str) -> list[str]:
+    """Identifier labels in pasted batch text (USDOT digits, or ``MC-123`` for dockets)."""
+    return [ident.label for ident in parse_batch_text(raw_text).identifiers]
+
+
+def _batch_input_error(parsed: ParsedBatch) -> str | None:
+    """Why a parsed batch cannot run, naming what could not be read; None when it can."""
+    if not parsed.identifiers:
+        if parsed.invalid:
+            shown = ", ".join(f"“{x}”" for x in parsed.invalid[:5])
+            more = f" and {len(parsed.invalid) - 5} more" if len(parsed.invalid) > 5 else ""
+            return (
+                f"No USDOT or MC numbers found. Could not read: {shown}{more}. "
+                "Enter USDOT numbers (e.g. 264184 or USDOT# 264184) or dockets (e.g. MC-133655)."
+            )
+        return "Please enter at least 1 USDOT or MC number to screen."
+    if len(parsed.identifiers) > MAX_BATCH_CARRIERS:
+        return (
+            f"You submitted {len(parsed.identifiers)} distinct carriers. "
+            f"Free batch screening is limited to {MAX_BATCH_CARRIERS} per run."
+        )
     return None
 
 
-def _parse_batch_textarea(raw_text: str) -> list[str]:
-    # Join "USDOT# 264184" before splitting so the label is not read as a number.
-    joined = re.sub(r"(?i)\b(?:US)?DOT[ \t#:.\-]*(?=[0-9])", "", raw_text)
-    tokens = [tok.strip() for tok in re.split(r"[\s,;]+", joined) if tok.strip()]
-    cleaned: list[str] = []
-    for tok in tokens:
-        match = DOT_PREFIX_RE.match(tok)
-        cleaned.append(match.group(1) if match else tok)
-    return cleaned
-
-
-def _batch_response(results: list[CarrierResponse], not_found: list[str]) -> BatchResponse:
+def _batch_response(
+    results: list[CarrierResponse],
+    not_found: list[str],
+    *,
+    parsed: ParsedBatch | None = None,
+    resolved: dict[str, str] | None = None,
+) -> BatchResponse:
     incomplete = sum(1 for r in results if r.screening_status != "complete")
     return BatchResponse(
         requested=len(results) + len(not_found),
@@ -312,6 +325,9 @@ def _batch_response(results: list[CarrierResponse], not_found: list[str]) -> Bat
         disclaimer=RISK_DISCLAIMER,
         screening_complete=len(results) - incomplete,
         screening_incomplete=incomplete,
+        invalid=(parsed.invalid[:MAX_INVALID_LISTED] if parsed else []),
+        resolved_dockets=resolved or {},
+        duplicates_removed=(parsed.duplicates if parsed else 0),
     )
 
 
@@ -458,7 +474,7 @@ def create_app(
     async def api_get_carrier(dot_number: str, request: Request) -> CarrierResponse:
         _enforce_rate_limit(request, "api_carrier", cfg.rate_limit_api_rpm)
         try:
-            return await client.get_carrier(dot_number)
+            return await client.get_carrier(await client.resolve_identifier(dot_number))
         except FMCSAValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FMCSANotFoundError as exc:
@@ -469,7 +485,7 @@ def create_app(
     @app.get("/api/v1/search", response_model=SearchResponse, tags=["Carriers"])
     async def api_search_carriers(
         request: Request,
-        q: str = Query(..., min_length=2, max_length=80, description="USDOT # or carrier name"),
+        q: str = Query(..., min_length=2, max_length=80, description="USDOT number (any form, e.g. USDOT#264184), MC docket (MC-133655) or carrier name"),
         state: str | None = Query(default=None, max_length=2, description="Optional 2-letter state code"),
         limit: int = Query(default=20, ge=1, le=50, description="Max results (1-50)"),
     ) -> SearchResponse:
@@ -492,9 +508,16 @@ def create_app(
     @app.post("/api/v1/batch", response_model=BatchResponse, tags=["Carriers"])
     async def api_batch_carriers(payload: BatchRequest, request: Request) -> BatchResponse:
         _enforce_rate_limit(request, "api_batch", cfg.rate_limit_batch_rpm)
+        parsed = merge_batches(
+            parse_batch_entries(list(payload.dot_numbers or [])),
+            parse_batch_text(payload.text or ""),
+        )
+        problem = _batch_input_error(parsed)
+        if problem:
+            raise HTTPException(status_code=422, detail=problem)
         try:
-            results, not_found = await client.get_carriers_batch(payload.dot_numbers)
-            return _batch_response(results, not_found)
+            results, not_found, resolved = await client.screen_batch(parsed.identifiers)
+            return _batch_response(results, not_found, parsed=parsed, resolved=resolved)
         except FMCSAValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FMCSAUpstreamError as exc:
@@ -584,17 +607,44 @@ def create_app(
         if not cleaned_q:
             return RedirectResponse(url="/", status_code=302)
 
-        # Direct USDOT shortcut -> canonical pSEO carrier page
-        direct_dot = _extract_web_dot_redirect(cleaned_q)
-        if direct_dot:
-            return RedirectResponse(url=f"/carrier/{direct_dot}", status_code=302)
+        ident = extract_search_identifier(cleaned_q)
+        # Labelled USDOT ("USDOT# 264184", "DOT 264184") -> canonical pSEO carrier page.
+        if ident is not None and ident.kind == "dot" and ident.explicit:
+            return RedirectResponse(url=f"/carrier/{ident.number}", status_code=302)
 
         _enforce_rate_limit(request, "web_search", cfg.rate_limit_api_rpm)
         error_message: str | None = None
         search_response: SearchResponse | None = None
+        match_note: str | None = None
         status_code = 200
         try:
             items, cached = await client.search_carriers(cleaned_q, state=state, limit=20)
+            if ident is not None:
+                usdot_hit = any(i.matched_on == f"USDOT {ident.number}" for i in items)
+                # Open the carrier only when the input can mean nothing else: one docket
+                # match, or bare digits that match a USDOT and no docket. Bare digits that
+                # only match a docket are listed, never opened: a mistyped USDOT must not
+                # land on another carrier's page.
+                if len(items) == 1 and (ident.kind == "docket" or usdot_hit):
+                    return RedirectResponse(url=f"/carrier/{items[0].dot_number}", status_code=302)
+                if not items and ident.kind == "dot":
+                    # The carrier page renders the USDOT not-found page, as before.
+                    return RedirectResponse(url=f"/carrier/{ident.number}", status_code=302)
+                if ident.kind == "dot" and not usdot_hit:
+                    match_note = (
+                        f"No carrier has USDOT {ident.number}. It is listed as docket "
+                        f"MC-{ident.number} on the carrier below."
+                        if len(items) == 1
+                        else f"No carrier has USDOT {ident.number}. It is listed as docket "
+                        f"MC-{ident.number} on these registrations."
+                    )
+                elif ident.kind == "dot":
+                    match_note = (
+                        f"{ident.number} is a USDOT number and also docket MC-{ident.number}. "
+                        "Pick the carrier you mean."
+                    )
+                elif len(items) > 1:
+                    match_note = f"{ident.label} is listed on more than one USDOT registration."
             search_response = SearchResponse(
                 query=cleaned_q,
                 state=state.strip().upper() if state and state.strip() else None,
@@ -607,6 +657,9 @@ def create_app(
             error_message = str(exc)
             status_code = 422
         except FMCSAUpstreamError as exc:
+            if ident is not None and ident.kind == "dot":
+                # The carrier page has its own stale-cache fallback.
+                return RedirectResponse(url=f"/carrier/{ident.number}", status_code=302)
             error_message = str(exc)
             status_code = 503
 
@@ -619,6 +672,7 @@ def create_app(
                 "state": state.strip().upper() if state else "",
                 "us_states": US_STATES,
                 "search_response": search_response,
+                "match_note": match_note,
                 "error_message": error_message,
                 "disclaimer": RISK_DISCLAIMER,
             },
@@ -628,7 +682,12 @@ def create_app(
     @app.get("/carrier/{dot_number}", response_class=HTMLResponse, include_in_schema=False)
     async def page_carrier(dot_number: str, request: Request) -> Response:
         _enforce_rate_limit(request, "web_carrier", cfg.rate_limit_api_rpm)
+        ident = parse_identifier(dot_number)
         try:
+            if ident is not None and ident.kind == "docket":
+                # /carrier/MC-133655 -> the carrier holding that docket (302: it can change).
+                resolved_dot = await client.resolve_identifier(dot_number)
+                return RedirectResponse(url=f"/carrier/{resolved_dot}", status_code=302)
             normalized_dot = validate_dot_number(dot_number)
             if dot_number != normalized_dot:
                 return RedirectResponse(url=f"/carrier/{normalized_dot}", status_code=301)
@@ -644,7 +703,11 @@ def create_app(
             return _render_error(
                 request,
                 status_code=404,
-                title=f"USDOT {dot_number} Not Found",
+                title=(
+                    f"{ident.label} Not Found"
+                    if ident is not None and ident.kind == "docket"
+                    else f"USDOT {ident.number if ident else dot_number} Not Found"
+                ),
                 message=str(exc),
             )
         except FMCSAUpstreamError as exc:
@@ -706,25 +769,25 @@ def create_app(
     async def page_batch_post(
         request: Request,
         dot_numbers: str = Form(default=""),
+        csv_file: UploadFile | None = File(default=None),
     ) -> HTMLResponse:
         _enforce_rate_limit(request, "web_batch", cfg.rate_limit_batch_rpm)
-        parsed = _parse_batch_textarea(dot_numbers)
-        error_message: str | None = None
+        parts = [parse_batch_text(dot_numbers)]
+        if csv_file is not None and csv_file.filename:
+            # The body-size middleware already caps the whole request at 64 KiB.
+            raw = await csv_file.read(MAX_REQUEST_BODY_BYTES)
+            parts.append(parse_batch_text(raw.decode("utf-8-sig", errors="replace")))
+        parsed = merge_batches(*parts)
+        error_message: str | None = _batch_input_error(parsed)
         batch_response: BatchResponse | None = None
-        status_code = 200
+        status_code = 422 if error_message else 200
 
-        if not parsed:
-            error_message = "Please enter at least 1 USDOT number to screen."
-            status_code = 422
-        elif len(parsed) > 20:
-            error_message = (
-                f"You submitted {len(parsed)} USDOT numbers. Free batch screening is limited to 20 per run."
-            )
-            status_code = 422
-        else:
+        if not error_message:
             try:
-                results, not_found = await client.get_carriers_batch(parsed)
-                batch_response = _batch_response(results, not_found)
+                results, not_found, resolved = await client.screen_batch(parsed.identifiers)
+                batch_response = _batch_response(
+                    results, not_found, parsed=parsed, resolved=resolved
+                )
             except FMCSAValidationError as exc:
                 error_message = str(exc)
                 status_code = 422
@@ -1079,8 +1142,9 @@ def create_app(
 ## REST API v1 (JSON)
 - Health Check: `GET {cfg.public_base_url}/api/v1/health`
 - Single Carrier Lookup & Risk Score: `GET {cfg.public_base_url}/api/v1/carrier/{{dot_number}}`
-- Carrier Search by Name or USDOT: `GET {cfg.public_base_url}/api/v1/search?q={{query}}&state={{ST}}&limit=20`
-- Batch Carrier Screening (up to 20 DOTs): `POST {cfg.public_base_url}/api/v1/batch` with JSON body `{{"dot_numbers": ["264184", "239039"]}}`
+- Carrier Search by Name, USDOT or MC docket: `GET {cfg.public_base_url}/api/v1/search?q={{query}}&state={{ST}}&limit=20`
+- Batch Carrier Screening (up to 20 carriers): `POST {cfg.public_base_url}/api/v1/batch` with JSON body `{{"dot_numbers": ["264184", "USDOT# 239039", "MC-133655"]}}` and/or `{{"text": "<pasted lines or CSV with a USDOT/DOT or MC column>"}}`. Lines without a valid number are skipped and listed in `invalid`; dockets are reported in `resolved_dockets`.
+- Accepted identifier forms everywhere (search, carrier pages, API, batch): `264184`, `USDOT#264184`, `USDOT 264184`, `DOT: 264184`, `US DOT 264184`, `000264184`, `264184.0`, `264,184`; dockets `MC-133655`, `MC#133655`, `MC 133655`, `MC - 133655`, `MX-…`, `FF-…`. `GET /api/v1/carrier/MC-133655` resolves the docket to its USDOT; bare digits in search are also tried as an MC docket.
 
 ## Risk Scoring Methodology (Deterministic 0-100)
 - `INACTIVE_STATUS` (+45): FMCSA `status_code != 'A'`

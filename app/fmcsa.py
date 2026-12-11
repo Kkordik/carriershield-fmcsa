@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.db import CachedCarrier, Database
+from app.identifiers import DOCKET_PREFIXES, MAX_DOCKET_DIGITS, Identifier, extract_search_identifier, parse_identifier
 from app.models import (
     AuthoritySummary,
     CarrierProfile,
@@ -146,18 +147,83 @@ CARGO_FIELD_LABELS: dict[str, str] = {
 
 
 def validate_dot_number(raw: str) -> str:
-    """Strictly validate a USDOT number (digits only, 1-9 digits, non-zero)."""
+    """Validate a USDOT number and return it canonical (digits only, no leading zeros).
+
+    Accepts the forms people paste (``USDOT#264184``, ``DOT 264184``, ``000264184``,
+    ``264184.0``, ``264,184``) via :func:`app.identifiers.parse_identifier`, then re-checks
+    the result against ``DOT_RE`` so only 1-9 ASCII digits ever reach a SoQL query.
+    """
     if not isinstance(raw, str):
         raise FMCSAValidationError("USDOT number must be a string of digits.")
-    cleaned = raw.strip()
-    if not DOT_RE.match(cleaned):
+    ident = parse_identifier(raw)
+    if ident is not None and ident.kind == "docket":
+        raise FMCSAValidationError(
+            f"{ident.label} is a docket (MC/MX/FF) number, not a USDOT number."
+        )
+    if ident is None:
+        digits = raw.strip().lstrip("0")
+        if raw.strip() and DOT_RE.match(raw.strip()) and not digits:
+            raise FMCSAValidationError("USDOT number must be greater than zero.")
         raise FMCSAValidationError(
             "Invalid USDOT number. Enter digits only (1 to 9 digits, e.g. 264184)."
         )
-    normalized = cleaned.lstrip("0")
-    if not normalized:
-        raise FMCSAValidationError("USDOT number must be greater than zero.")
-    return normalized
+    if not DOT_RE.match(ident.number):  # defense in depth: never trust the parser alone
+        raise FMCSAValidationError("Invalid USDOT number.")
+    return ident.number
+
+
+DOCKET_DIGITS_RE = re.compile(r"^[0-9]{1,8}$")
+
+
+def build_docket_params(dockets: list[Identifier]) -> dict[str, str]:
+    """Census query for carriers listing any of these dockets in docket1-3 (like the Actor).
+
+    Docket columns are text, so each number is sent unpadded and zero-padded to 6 and 7
+    digits. Prefix and digits are re-asserted before interpolation.
+    """
+    by_prefix: dict[str, set[str]] = {}
+    for ident in dockets:
+        if ident.kind != "docket" or ident.prefix not in DOCKET_PREFIXES:
+            raise FMCSAValidationError("Unsupported docket prefix.")
+        if not DOCKET_DIGITS_RE.match(ident.number):
+            raise FMCSAValidationError("Invalid docket number.")
+        values = by_prefix.setdefault(ident.prefix, set())
+        values.update({ident.number, ident.number.zfill(6), ident.number.zfill(7)})
+    if not by_prefix:
+        raise FMCSAValidationError("No docket numbers to look up.")
+    clauses: list[str] = []
+    for prefix in sorted(by_prefix):
+        quoted = ",".join(f"'{v}'" for v in sorted(by_prefix[prefix]))
+        clauses.extend(
+            f"(docket{n}prefix = '{prefix}' AND docket{n} in ({quoted}))" for n in (1, 2, 3)
+        )
+    limit = min(500, 25 * len(dockets))
+    return {"$where": " OR ".join(clauses), "$order": "dot_number", "$limit": str(limit)}
+
+
+def rank_docket_rows(rows: list[dict[str, Any]], ident: Identifier) -> list[dict[str, Any]]:
+    """Census rows listing ``ident``, best first: docket active, carrier active, newest USDOT.
+
+    Same order as the Actor's ``pickDocketMatch``.
+    """
+    ranked: list[tuple[int, int, dict[str, Any]]] = []
+    seen: set[str] = set()
+    for row in rows:
+        dot = _normalize_dot_text(row.get("dot_number"))
+        if not dot or not DOT_RE.match(dot) or dot in seen:
+            continue
+        for n in (1, 2, 3):
+            prefix = str(row.get(f"docket{n}prefix") or "").strip().upper()
+            number = str(row.get(f"docket{n}") or "").strip().lstrip("0")
+            if prefix == ident.prefix and number == ident.number:
+                rank = (2 if str(row.get(f"docket{n}_status_code") or "") == "A" else 0) + (
+                    1 if row.get("status_code") == "A" else 0
+                )
+                ranked.append((rank, int(dot), row))
+                seen.add(dot)
+                break
+    ranked.sort(key=lambda item: (-item[0], -item[1]))
+    return [row for _, _, row in ranked]
 
 
 def validate_state_code(state: str | None) -> str | None:
@@ -1435,6 +1501,142 @@ class FMCSAClient:
         resp, _ = self._store_record(rows[0], supplemental=supplemental)
         return resp
 
+    # ------------------------------------------------------------------
+    # Docket (MC/MX/FF) resolution and messy identifiers
+    # ------------------------------------------------------------------
+
+    async def resolve_dockets(
+        self, dockets: list[Identifier]
+    ) -> tuple[dict[str, list[dict[str, Any]]], bool]:
+        """Census rows for each docket label, best match first; one Socrata query for all misses.
+
+        Answers are cached like searches; matched census rows warm the carrier cache, so the
+        lookup that follows a docket resolution costs no second census query.
+        Returns (label -> ranked rows, every answer came from cache).
+        """
+        out: dict[str, list[dict[str, Any]]] = {}
+        missing: list[Identifier] = []
+        for ident in dockets:
+            if ident.label in out or any(m.label == ident.label for m in missing):
+                continue
+            cached = self.db.get_cached_search(
+                f"#DOCKET|{ident.label}", ttl_seconds=self._search_ttl_seconds
+            )
+            if cached is not None:
+                out[ident.label] = cached
+            else:
+                missing.append(ident)
+        if not missing:
+            return out, True
+        rows = await self._request_socrata(build_docket_params(missing))
+        for ident in missing:
+            ranked = rank_docket_rows(rows, ident)
+            out[ident.label] = ranked
+            self.db.upsert_search_cache(
+                f"#DOCKET|{ident.label}", ranked, max_age_seconds=self._search_ttl_seconds
+            )
+            for row in ranked:
+                self._store_record(row)
+        return out, False
+
+    async def resolve_identifier(self, raw: str) -> str:
+        """USDOT number for a messy USDOT or docket input. Bare digits are a USDOT number."""
+        ident = parse_identifier(raw) if isinstance(raw, str) else None
+        if ident is None:
+            return validate_dot_number(raw)  # raises with the usual message
+        if ident.kind == "dot":
+            return validate_dot_number(ident.number)
+        matches, _ = await self.resolve_dockets([ident])
+        ranked = matches.get(ident.label) or []
+        if not ranked:
+            raise FMCSANotFoundError(
+                f"{ident.label} is not listed on any carrier in FMCSA public records."
+            )
+        return validate_dot_number(_normalize_dot_text(ranked[0].get("dot_number")))
+
+    async def _census_row(self, dot: str) -> tuple[dict[str, Any] | None, bool]:
+        cached = self.db.get_cached_carrier(dot, ttl_seconds=self._ttl_seconds)
+        if cached is not None:
+            return cached.raw_record, True
+        rows = await self._request_socrata({"dot_number": validate_dot_number(dot), "$limit": "1"})
+        if not rows:
+            return None, False
+        self._store_record(rows[0])
+        return rows[0], False
+
+    async def _identifier_rows(
+        self, ident: Identifier
+    ) -> tuple[list[tuple[dict[str, Any], str]], bool]:
+        """Census rows for a search-box identifier with the label each matched on.
+
+        Bare digits are looked up both as a USDOT number and as an MC docket, so an MC
+        number typed without its prefix still finds its carrier (USDOT match listed first).
+        A failed USDOT lookup raises; a failed docket lookup only drops the docket matches.
+        """
+        if ident.kind == "docket":
+            matches, cached = await self.resolve_dockets([ident])
+            return [(row, ident.label) for row in matches.get(ident.label) or []], cached
+
+        want_docket = not ident.explicit and len(ident.number) <= MAX_DOCKET_DIGITS
+        docket = Identifier("docket", ident.number, prefix="MC", explicit=False)
+        dot_task = asyncio.create_task(self._census_row(ident.number))
+        docket_task = (
+            asyncio.create_task(self.resolve_dockets([docket])) if want_docket else None
+        )
+        try:
+            row, cached = await dot_task
+        except BaseException:
+            if docket_task is not None:
+                await self._discard(docket_task)
+            raise
+        out: list[tuple[dict[str, Any], str]] = []
+        if row is not None:
+            out.append((row, f"USDOT {ident.number}"))
+        if docket_task is not None:
+            try:
+                matches, docket_cached = await docket_task
+            except (FMCSAUpstreamError, FMCSAValidationError) as exc:
+                logger.info("Docket fallback for %s unavailable: %s", ident.number, exc)
+            else:
+                cached = cached and docket_cached
+                for match in matches.get(docket.label) or []:
+                    if _normalize_dot_text(match.get("dot_number")) != ident.number:
+                        out.append((match, docket.label))
+        return out, cached
+
+    async def screen_batch(
+        self, identifiers: list[Identifier]
+    ) -> tuple[list[CarrierResponse], list[str], dict[str, str]]:
+        """Batch-screen USDOT and docket identifiers (dockets resolved in one query first).
+
+        Returns (results, not found labels in input order, docket label -> USDOT).
+        """
+        if not identifiers or len(identifiers) > 20:
+            raise FMCSAValidationError("Batch screening requires between 1 and 20 carriers.")
+        dockets = [i for i in identifiers if i.kind == "docket"]
+        resolved: dict[str, str] = {}
+        if dockets:
+            matches, _ = await self.resolve_dockets(dockets)
+            for ident in dockets:
+                ranked = matches.get(ident.label) or []
+                if ranked:
+                    resolved[ident.label] = _normalize_dot_text(ranked[0].get("dot_number"))
+        dots: list[str] = []
+        for ident in identifiers:
+            dot = ident.number if ident.kind == "dot" else resolved.get(ident.label)
+            if dot and dot not in dots:
+                dots.append(dot)
+        results, missing = await self.get_carriers_batch(dots) if dots else ([], [])
+        missing_set = set(missing)
+        not_found: list[str] = []
+        for ident in identifiers:
+            dot = ident.number if ident.kind == "dot" else resolved.get(ident.label)
+            if dot is None or dot in missing_set:
+                label = ident.label
+                if label not in not_found:
+                    not_found.append(label)
+        return results, not_found, resolved
+
     async def get_carriers_batch(
         self,
         raw_dots: list[str],
@@ -1677,7 +1879,28 @@ class FMCSAClient:
         state: str | None = None,
         limit: int = 20,
     ) -> tuple[list[SearchResultItem], bool]:
-        """Search FMCSA carriers by USDOT number or company name with safe SoQL."""
+        """Search FMCSA carriers by USDOT, MC/MX/FF docket or company name with safe SoQL.
+
+        Messy identifiers (``USDOT#123``, ``MC-456``, ``"123","ACME LLC"``) are recognized
+        before name sanitization and looked up exactly; anything else is a name search.
+        """
+        ident = extract_search_identifier(q) if isinstance(q, str) else None
+        if ident is not None:
+            clean_state = validate_state_code(state)
+            bounded_limit = max(1, min(50, int(limit)))
+            pairs, cached = await self._identifier_rows(ident)
+            if clean_state:
+                pairs = [
+                    (row, label)
+                    for row, label in pairs
+                    if str(row.get("phy_state") or "").strip().upper() == clean_state
+                ]
+            pairs = pairs[:bounded_limit]
+            items = await self._search_items([row for row, _ in pairs])
+            for item, (_, label) in zip(items, pairs):
+                item.matched_on = label
+            return items, cached
+
         clean_q = sanitize_search_query(q)
         clean_state = validate_state_code(state)
         bounded_limit = max(1, min(50, int(limit)))
