@@ -703,13 +703,13 @@ def _linkage_factors(record: dict[str, Any], linkage: CarrierLinkage) -> list[Ri
     if revoked:
         return [
             RiskFactor(
-                code="CHAMELEON_LINK_REVOKED",
+                code="CHAMELEON_LINK_AUTHORITY_INACTIVE",
                 severity="high",
                 points=20,
-                label="Shares Contact With a Revoked Carrier",
+                label="Shares Contact With an Inactive-Authority Carrier",
                 detail=(
                     f"Shares a normalized phone or email with {describe(revoked)}, whose operating "
-                    "authority is inactive or involuntarily suspended. Shared compliance-agent hubs are excluded."
+                    "authority is inactive or withdrawn. Shared compliance-agent hubs are excluded."
                 ),
             )
         ]

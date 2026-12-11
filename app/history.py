@@ -93,9 +93,10 @@ def observable_state(
     today = as_of or date.today()
     supp = supplemental or SupplementalData()
     ins = supp.insurance
-    latest_bipd = (
-        next((f for f in ins.filings if f.category == "bipd"), None) if ins.status == "ok" else None
-    )
+    bipd = [f for f in ins.filings if f.category == "bipd"] if ins.status == "ok" else []
+    # Prefer the primary layer: with a primary and an excess policy on file, renewing the
+    # primary would otherwise read as the limit dropping from the excess amount.
+    latest_bipd = next((f for f in bipd if not f.underlying_limit_usd), bipd[0] if bipd else None)
     revs = supp.revocations
     involuntary = (
         sorted(

@@ -539,7 +539,7 @@
             <a class="link-main" href="/carrier/{{ l.linked_dot }}"><span class="mono link-dot">USDOT {{ l.linked_dot }}</span><strong>{{ l.linked_legal_name }}</strong></a>
             <span class="link-flags">
               {% if l.linked_oos_in_effect %}<span class="badge badge-critical">OOS order</span>{% endif %}
-              {% if l.linked_revoked %}<span class="badge badge-high">Revoked</span>{% endif %}
+              {% if l.linked_revoked %}<span class="badge badge-high">Authority inactive</span>{% endif %}
               <span class="badge badge-{{ 'low' if l.linked_status_code == 'A' else 'moderate' }}">{{ l.linked_status }}</span>
             </span>
             <span class="link-why">{% for m in l.matched_on %}<span class="code-chip mono{% if m != 'address' %} is-strong{% endif %}">{{ m }}</span>{% endfor %}<span class="rec-row-sub mono">{{ l.matched_fields | join(" · ") }}</span></span>

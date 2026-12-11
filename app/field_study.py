@@ -74,7 +74,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("History", "OBSERVED_NEW_SUSPENSION_ORDER", "New involuntary suspension order observed", 6),
     ("History", "OBSERVED_CONTACT_CHURN", "2+ phone / email / address changes in 180 days", 5),
     ("Linkage", "CHAMELEON_LINK_OUT_OF_SERVICE", "Shares phone or email with a carrier under an OOS order", 30),
-    ("Linkage", "CHAMELEON_LINK_REVOKED", "Shares phone or email with a revoked / inactive-authority carrier", 20),
+    ("Linkage", "CHAMELEON_LINK_AUTHORITY_INACTIVE", "Shares phone or email with an inactive-authority carrier", 20),
     ("Linkage", "CHAMELEON_LINK_INACTIVE", "Shares phone or email with an older inactive USDOT", 8),
     ("Info", "CHAMELEON_ADDRESS_ONLY_LINK", "Same street address as an adverse carrier", 0),
     ("Info", "OOS_ORDER_RESCINDED", "Past out-of-service order, rescinded", 0),

@@ -1058,15 +1058,17 @@ def build_carrier_response(
 
 
 def entity_flags(supp: SupplementalData | None) -> tuple[bool | None, bool | None]:
-    """(oos_in_effect, revoked) for the linkage index; None when that check did not answer."""
+    """(oos_in_effect, revoked) for the linkage index; None when that check did not answer.
+
+    ``revoked`` means "every operating authority on file is inactive or withdrawn right now".
+    A past suspension or revocation order alone never sets it: authority is often reinstated.
+    """
     if supp is None:
         return None, None
     oos = supp.out_of_service.in_effect if supp.out_of_service.status == "ok" else None
     revoked: bool | None = None
     if supp.authority.status == "ok" and supp.authority.overall in {"ACTIVE", "INACTIVE"}:
         revoked = supp.authority.overall == "INACTIVE"
-    if supp.revocations.status == "ok" and any(o.kind == "revocation" for o in supp.revocations.orders):
-        revoked = True
     return oos, revoked
 
 

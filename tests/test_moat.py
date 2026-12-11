@@ -27,8 +27,8 @@ import pytest
 from app import linkage_index, snapshot_refresh
 from app.config import Settings
 from app.db import Database
-from app.fmcsa import FMCSAClient
-from app.history import HistoryStore, classify
+from app.fmcsa import FMCSAClient, build_carrier_response, entity_flags, normalize_carrier
+from app.history import HistoryStore, classify, observable_state
 from app.linkage import (
     LinkageIndex,
     entity_from_record,
@@ -38,7 +38,18 @@ from app.linkage import (
     normalize_phone,
     write_entities,
 )
-from app.models import CarrierHistory, CarrierLinkage, LinkedCarrier, ObservedTransition
+from app.models import (
+    AuthoritySummary,
+    CarrierHistory,
+    CarrierLinkage,
+    InsuranceFiling,
+    InsuranceSummary,
+    LinkedCarrier,
+    ObservedTransition,
+    RevocationOrder,
+    RevocationSummary,
+    SupplementalData,
+)
 from app.risk_engine import evaluate_carrier_risk
 from tests.supplemental_mock import SUPPLEMENTAL_DATASET_IDS, supplemental_response
 from tests.test_app import _build_test_client, _make_clean_active_record
@@ -455,7 +466,7 @@ class TestRiskRules:
             return {f.code: f.points for f in evaluate_carrier_risk(rec, linkage=linkage).factors if f.code.startswith("CHAMELEON")}
 
         assert chameleon(link(linked_oos_in_effect=True, linked_revoked=True)) == {"CHAMELEON_LINK_OUT_OF_SERVICE": 30}
-        assert chameleon(link(linked_revoked=True)) == {"CHAMELEON_LINK_REVOKED": 20}
+        assert chameleon(link(linked_revoked=True)) == {"CHAMELEON_LINK_AUTHORITY_INACTIVE": 20}
         assert chameleon(link()) == {"CHAMELEON_LINK_INACTIVE": 8}
         # A newer inactive record is not the chameleon pattern.
         assert chameleon(link(linked_add_date="2026-01-01")) == {}
@@ -695,3 +706,54 @@ class TestLinkageIndexCLI:
 
     def test_requires_a_source(self) -> None:
         assert linkage_index.main([]) == 2
+
+
+# =============================================================================
+# Gate regressions: never call a carrier revoked, or its cover reduced, when it is not
+# =============================================================================
+
+
+class TestGateRegressions:
+    @pytest.mark.parametrize(("overall", "expected"), [("ACTIVE", False), ("INACTIVE", True), ("PENDING", None), ("NONE_ON_FILE", None)])
+    def test_past_orders_never_mark_a_carrier_revoked(self, overall: str, expected: bool | None) -> None:
+        order = RevocationOrder(order_type="Revocation", kind="revocation", serve_date="2020-01-01")
+        supp = SupplementalData(
+            authority=AuthoritySummary(status="ok", overall=overall),
+            revocations=RevocationSummary(status="ok", total_orders=1, orders=[order]),
+        )
+        assert entity_flags(supp)[1] is expected
+
+    def test_inactive_authority_link_is_not_described_as_revoked_or_suspended(self) -> None:
+        linkage = CarrierLinkage(
+            status="ok",
+            links=[
+                LinkedCarrier(
+                    linked_dot="271225", linked_legal_name="OTHER INC", linked_status="Active", linked_status_code="A",
+                    linked_revoked=True, matched_on=["phone"], adverse=True, strong_match=True,
+                )
+            ],
+        )
+        resp = build_carrier_response(_make_clean_active_record(), cached=False, linkage=linkage)
+        factor = next(f for f in resp.risk.factors if f.code == "CHAMELEON_LINK_AUTHORITY_INACTIVE")
+        text = f"{factor.label} {factor.detail}".lower()
+        assert "inactive or withdrawn" in text
+        assert "revoked" not in text and "suspended" not in text
+
+    def test_renewing_the_primary_policy_under_an_excess_layer_is_not_a_limit_drop(self) -> None:
+        def filing(day: str, limit: int, underlying: int | None) -> InsuranceFiling:
+            return InsuranceFiling(
+                form_label="BIPD", category="bipd", max_coverage_usd=limit, underlying_limit_usd=underlying,
+                transaction_date=day, insurer_name="ALLIED",
+            )
+
+        raw = _make_clean_active_record()
+        excess = filing("2026-03-01", 5_000_000, 1_000_000)
+
+        def coverage(filings: list[InsuranceFiling]) -> Any:
+            supp = SupplementalData(insurance=InsuranceSummary(status="ok", filings=filings))
+            return observable_state(normalize_carrier(raw), raw, supp)["insurance.bipd_coverage_usd"]
+
+        before = coverage([excess, filing("2026-01-01", 1_000_000, None)])
+        after = coverage([filing("2026-06-01", 1_000_000, None), excess])
+        assert before == after == 1_000_000
+        assert coverage([excess]) == 5_000_000

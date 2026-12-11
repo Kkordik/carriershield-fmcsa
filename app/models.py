@@ -331,6 +331,7 @@ class LinkedCarrier(BaseModel):
     linked_status_code: str = ""
     # None = not known for that record (never checked), not "no".
     linked_oos_in_effect: bool | None = None
+    # True when every operating authority on file is inactive or withdrawn.
     linked_revoked: bool | None = None
     linked_add_date: str | None = None
     # Identifier kinds shared with the subject: "phone", "email", "address".

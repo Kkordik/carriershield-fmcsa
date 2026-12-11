@@ -65,7 +65,7 @@ Scores are clamped to `0–100`: `LOW` (0–24), `MODERATE` (25–44), `HIGH` (4
 
 > **Status:** built and tested on this branch, **not yet verified in production**. Until it is, product copy (landing page, `llms.txt`, store listings) stays silent about it, per the VelaGrid positioning standard. The carrier page shows the panels with their real coverage numbers.
 
-**Append-only snapshot history** (`app/history.py`, tables `carrier_snapshots`, `carrier_change_events`, `carrier_observation`). Every lookup, batch row and refresh-job run records one observation of a flat, normalized state: BIPD policy status (`active` / `cancellation_pending` / `cancelled` / `unfiled`), latest BIPD limit and insurer, operating-authority rollup, federal OOS order in effect, latest involuntary suspension order, USDOT status, safety rating, MCS-150 date, phone / email / physical and mailing address, legal / DBA name and fleet size.
+**Append-only snapshot history** (`app/history.py`, tables `carrier_snapshots`, `carrier_change_events`, `carrier_observation`). Every lookup, batch row and refresh-job run records one observation of a flat, normalized state: BIPD policy status (`active` / `cancellation_pending` / `cancelled` / `unfiled`), latest primary-layer BIPD limit and insurer, operating-authority rollup, federal OOS order in effect, latest involuntary suspension order, USDOT status, safety rating, MCS-150 date, phone / email / physical and mailing address, legal / DBA name and fleet size.
 
 - A snapshot is appended only when a known value differs from the last known value. Identical re-observations only advance `latest_observed_at` and `observation_count`; a cached replay or stale fallback (not newer than the latest observation) records nothing.
 - A dataset that did not answer is `null` in the snapshot and never counts as a change.
@@ -90,7 +90,7 @@ Scores are clamped to `0–100`: `LOW` (0–24), `MODERATE` (25–44), `HIGH` (4
 | `OBSERVED_NEW_SUSPENSION_ORDER` | New involuntary suspension order observed | +6 | Moderate |
 | `OBSERVED_CONTACT_CHURN` | 2+ phone / email / address changes observed in 180 days | +5 | Moderate |
 | `CHAMELEON_LINK_OUT_OF_SERVICE` | Shares a phone or exact email with a carrier under an unrescinded OOS order | +30 | High |
-| `CHAMELEON_LINK_REVOKED` | Shares a phone or exact email with a carrier whose authority is inactive / revoked | +20 | High |
+| `CHAMELEON_LINK_AUTHORITY_INACTIVE` | Shares a phone or exact email with a carrier whose every authority on file is inactive or withdrawn | +20 | High |
 | `CHAMELEON_LINK_INACTIVE` | Shares a phone or exact email with an inactive USDOT registered before this one | +8 | Moderate |
 | `CHAMELEON_ADDRESS_ONLY_LINK` | Same street address as an adverse carrier (shown, not scored) | 0 | Info |
 
