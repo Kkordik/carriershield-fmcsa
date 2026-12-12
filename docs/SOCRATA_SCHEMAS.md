@@ -11,6 +11,7 @@ metadata. The census dataset (`az4n-8mr2`) is unchanged and remains the primary 
 | `aayw-vxb3` | Crash File | 5,039,256 | `dot_number` | 24-month crash panel + crash rules |
 | `p2mt-9ige` | OUT OF SERVICE ORDERS | 407,134 (2026-12-10) | `dot_number` | OOS panel, forced CRITICAL, operating status |
 | `inys-ebih` | Motus Carrier – All With History | 223,072 (2026-12-10) | `usdot_number` | Operating-authority panel + authority rules |
+| `yu5v-wbh6` | Authority status history | (2026-12-12, ≤ ~18 rows per USDOT) | `usdot_number` | Authority grant dates for `NEW_AUTHORITY_90D` / `YOUNG_AUTHORITY_180D` |
 
 ## Shared facts
 
@@ -169,9 +170,14 @@ as 8 digits. The USDOT value always travels as a bound equality parameter.
   refetching the census. Unavailable datasets are retried after `SUPPLEMENTAL_RETRY_SECONDS`
   (300s). A failed refresh keeps the previous `ok` data, and search warming (`supplemental=None`)
   never wipes enrichment (`COALESCE`).
-- Batch screening (`/api/v1/batch`, `/batch`) reuses fresh cached enrichment but does not fetch
-  it (that would be up to 80 extra Socrata calls per batch). Uncached carriers report
-  `not_queried`.
+- Batch screening (`/api/v1/batch`, `/batch`) reuses fresh cached enrichment and fetches the
+  rest for every row (T-034): OOS orders, operating authority and grant history in three bulk
+  IN-list queries, insurance, revocations and crashes per USDOT. Since T-055 the whole batch
+  (docket and census lookups with their retries, and every supplemental check) shares one
+  `time.monotonic()` budget, `BATCH_SUPPLEMENTAL_DEADLINE_SECONDS` (default 20). Each request
+  is clamped to the time left and no retry starts that cannot finish. Whatever has not
+  answered is `unavailable`: the row is `INCOMPLETE`, never LOW; a USDOT whose census did not
+  answer is a "Not checked" row (`datasets.census = "unavailable"`), never "not found".
 
 ## `p2mt-9ige` — Federal out-of-service orders (verified 2026-12-10, T-033)
 
@@ -234,6 +240,30 @@ Columns used: `docket_number`, `usdot_number`, `op_auth_type`, `op_auth_status`,
 ```
 GET /resource/inys-ebih.json?usdot_number=3629122&$limit=50
 ```
+
+## `yu5v-wbh6` — Authority status history (verified 2026-12-12, T-055)
+
+Columns used (all `text`): `usdot_number`, `docket_number`, `op_auth_type`, `op_auth_status`,
+`reason`, `status_change_date` (`YYYYMMDD`). One row per status change of one operating
+authority. `usdot_number` is unpadded (0 zero-padded values). Pending and Withdrawn rows are
+applications, so every query carries `op_auth_status in ('Active','Inactive')`.
+
+```
+GET /resource/yu5v-wbh6.json?usdot_number=3891884&$where=op_auth_status in ('Active','Inactive')&$order=status_change_date DESC, docket_number, op_auth_type&$limit=500
+# batch / search: one bulk query, values validated digits only and quoted (text column)
+GET /resource/yu5v-wbh6.json?$where=usdot_number in ('3891884','1004080') AND op_auth_status in ('Active','Inactive')&$limit=2000
+```
+
+- **Grant date** (`app.fmcsa.parse_authority_history_rows`, same algorithm as the Actor's
+  `normalizeAuthorityHistory`, T-057): group rows by (`docket_number`, `op_auth_type`); keep
+  groups that have an Active row with `upper(reason) = 'GRANTED'`; date each group from its
+  earliest Active / Inactive row; the newest group date is `authority_grant_date`.
+- Why the earliest row: FMCSA writes a new `Granted` row when an authority comes back after a
+  suspension. USDOT 1004080 has `Granted` 2002-05-01, an involuntary suspension 2026-10-27 and
+  `Granted` again 2026-11-03; it is dated 2002, not new. USDOT 3891884 (registered 2022-05-27)
+  was first granted authority 2026-12-08 and is `NEW_AUTHORITY_90D`.
+- No `Granted` group → `authority_history_status = "no_grant_on_file"` (checked; `add_date`
+  decides). Query failure → `"unavailable"`, which withholds LOW like any missing check.
 
 ### Scoring and status (T-033)
 

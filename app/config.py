@@ -13,6 +13,7 @@ DEFAULT_REVOCATIONS_URL = f"{SOCRATA_RESOURCE_ROOT}/wb4f-neki.json"
 DEFAULT_CRASHES_URL = f"{SOCRATA_RESOURCE_ROOT}/aayw-vxb3.json"
 DEFAULT_OOS_URL = f"{SOCRATA_RESOURCE_ROOT}/p2mt-9ige.json"
 DEFAULT_AUTHORITY_URL = f"{SOCRATA_RESOURCE_ROOT}/inys-ebih.json"
+DEFAULT_AUTHORITY_HISTORY_URL = f"{SOCRATA_RESOURCE_ROOT}/yu5v-wbh6.json"
 
 
 # IndexNow spec: 8-128 characters from a-z, A-Z, 0-9 and "-".
@@ -129,12 +130,14 @@ class Settings:
     socrata_crashes_url: str = DEFAULT_CRASHES_URL
     socrata_oos_url: str = DEFAULT_OOS_URL
     socrata_authority_url: str = DEFAULT_AUTHORITY_URL
+    socrata_authority_history_url: str = DEFAULT_AUTHORITY_HISTORY_URL
     supplemental_enabled: bool = True
     supplemental_timeout_seconds: float = 6.0
     # How soon a dataset that was unavailable on the last lookup is retried.
     supplemental_retry_seconds: float = 300.0
-    # Batch screening: carriers enriched at once, and the wall-clock budget for the
-    # whole batch's supplemental checks. Rows that miss it are marked incomplete.
+    # Batch screening: carriers enriched at once, and the wall-clock budget for the whole
+    # batch: docket and census lookups with their retries, then every supplemental check.
+    # Rows that miss it are marked incomplete. (The name predates the census being inside.)
     batch_supplemental_concurrency: int = 5
     batch_supplemental_deadline_seconds: float = 20.0
     # pSEO: carrier URLs per /sitemaps/carriers-{page}.xml shard.
@@ -180,6 +183,9 @@ class Settings:
             socrata_crashes_url=_env_https_url("SOCRATA_CRASHES_URL", DEFAULT_CRASHES_URL),
             socrata_oos_url=_env_https_url("SOCRATA_OOS_URL", DEFAULT_OOS_URL),
             socrata_authority_url=_env_https_url("SOCRATA_AUTHORITY_URL", DEFAULT_AUTHORITY_URL),
+            socrata_authority_history_url=_env_https_url(
+                "SOCRATA_AUTHORITY_HISTORY_URL", DEFAULT_AUTHORITY_HISTORY_URL
+            ),
             supplemental_enabled=_env_bool("SUPPLEMENTAL_ENABLED", True),
             supplemental_timeout_seconds=_env_float("SUPPLEMENTAL_TIMEOUT_SECONDS", 6.0),
             supplemental_retry_seconds=_env_float("SUPPLEMENTAL_RETRY_SECONDS", 300.0),

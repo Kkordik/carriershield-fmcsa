@@ -4,7 +4,8 @@ Field benchmark 2026-12-09: the cold batch skipped insurance, suspension and cra
 checks on 169/169 uncached rows and still returned LOW (11 of 14 carriers with
 cancelled insurance came back LOW). Now every batch row, cold or cached, is checked
 against insurance (c5y8-a4uz), revocations (wb4f-neki), crashes (aayw-vxb3), OOS
-orders (p2mt-9ige) and operating authority (inys-ebih). A row whose checks did not
+orders (p2mt-9ige), operating authority (inys-ebih) and its grant history (yu5v-wbh6,
+T-055). A row whose checks did not
 all answer is marked incomplete and never carries a LOW verdict.
 """
 
@@ -22,6 +23,7 @@ from app.config import Settings
 from app.db import Database
 from app.fmcsa import FMCSAClient, build_carrier_response
 from app.models import (
+    AuthorityHistorySummary,
     AuthoritySummary,
     CrashSummary,
     InsuranceSummary,
@@ -31,6 +33,7 @@ from app.models import (
 )
 from app.risk_engine import apply_screening_completeness, evaluate_carrier_risk
 from tests.supplemental_mock import (
+    AUTHORITY_HISTORY_ID,
     AUTHORITY_ID,
     CRASHES_ID,
     INSURANCE_ID,
@@ -143,7 +146,10 @@ def _router(config: dict[str, Any], counter: dict[str, int] | None = None):
 # 1. Completeness rule (unit)
 # =============================================================================
 
-OK_STATUSES = {name: "ok" for name in ("insurance", "revocations", "crashes", "out_of_service", "authority")}
+OK_STATUSES = {
+    name: "ok"
+    for name in ("insurance", "revocations", "crashes", "out_of_service", "authority", "authority_history")
+}
 
 
 class TestCompletenessRule:
@@ -177,7 +183,7 @@ class TestCompletenessRule:
         resp = build_carrier_response(RECORDS[CLEAN], cached=False)
         assert resp.risk.level == "INCOMPLETE"
         assert resp.screening_status == "incomplete"
-        assert resp.missing_checks == ["insurance", "revocations", "crashes", "out_of_service", "authority"]
+        assert resp.missing_checks == ["insurance", "revocations", "crashes", "out_of_service", "authority", "authority_history"]
         assert resp.checks_status["census"] == "checked"
         assert set(v for k, v in resp.checks_status.items() if k != "census") == {"not_checked"}
 
@@ -188,6 +194,7 @@ class TestCompletenessRule:
             crashes=CrashSummary(status="ok"),
             out_of_service=OutOfServiceSummary(status="ok"),
             authority=AuthoritySummary(status="ok", overall="ACTIVE"),
+            authority_history=AuthorityHistorySummary(status="ok"),
             fetched_at=time.time(),
         )
         resp = build_carrier_response(
@@ -212,10 +219,10 @@ class TestColdBatchFullSuite:
         data = resp.json()
         rows = _by_dot(data)
         assert data["found"] == 5 and data["screening_complete"] == 5 and data["screening_incomplete"] == 0
-        # One census IN query; OOS + authority in two bulk queries; insurance,
-        # revocations and two crash queries per row.
+        # One census IN query; OOS, authority and grant history in three bulk queries;
+        # insurance, revocations and two crash queries per row.
         assert counter["upstream_calls"] == 1
-        assert counter["supplemental_calls"] == 2 + 4 * len(ALL_DOTS)
+        assert counter["supplemental_calls"] == 3 + 4 * len(ALL_DOTS)
         for row in rows.values():
             assert set(row["datasets"].values()) == {"ok"}
             assert row["screening_status"] == "complete" and row["missing_checks"] == []
@@ -278,13 +285,13 @@ class TestColdBatchFullSuite:
             assert row["missing_checks"] == ["insurance"]
 
     def test_every_dataset_down_marks_all_missing(self) -> None:
-        status = {ds: 503 for ds in (INSURANCE_ID, REVOCATIONS_ID, CRASHES_ID, OOS_ID, AUTHORITY_ID)}
+        status = {ds: 503 for ds in SUPPLEMENTAL_DATASET_IDS}
         client, _ = _build_test_client(RECORDS, supplemental=supp_config(status=status))
         with client:
             data = client.post("/api/v1/batch", json={"dot_numbers": [CLEAN]}).json()
         row = data["results"][0]
         assert row["risk"]["level"] == "INCOMPLETE"
-        assert row["missing_checks"] == ["insurance", "revocations", "crashes", "out_of_service", "authority"]
+        assert row["missing_checks"] == ["insurance", "revocations", "crashes", "out_of_service", "authority", "authority_history"]
         assert row["operating_status"]["code"] == "ACTIVE_UNVERIFIED"
 
     def test_supplemental_disabled_batch_never_low(self) -> None:
@@ -292,7 +299,7 @@ class TestColdBatchFullSuite:
         fmcsa, _ = _fmcsa(handler, supplemental_enabled=False)
         results, _ = asyncio.run(fmcsa.get_carriers_batch([CLEAN]))
         assert results[0].risk.level == "INCOMPLETE"
-        assert len(results[0].missing_checks) == 5
+        assert len(results[0].missing_checks) == 6
 
     def test_batch_html_renders_incomplete_badges_with_strict_csp(self) -> None:
         client, _ = _build_test_client(RECORDS, supplemental=supp_config(**{"raise": [CRASHES_ID]}))
@@ -316,7 +323,7 @@ class TestColdBatchFullSuite:
             html = client.post("/batch", data={"dot_numbers": f"{CLEAN}"}).text
         assert "data-incomplete-alert" not in html
         assert 'data-screening="complete"' in html
-        assert "6/6 checked" in html and "Complete (6/6)" in html
+        assert "7/7 checked" in html and "Complete (7/7)" in html
         assert 'data-risk-level="LOW"' in html
 
 
@@ -397,8 +404,10 @@ class TestBoundsAndFallback:
         slow = rows[CANCELLED]
         assert slow.screening_status == "incomplete"
         assert slow.risk.level == "INCOMPLETE"
-        # The whole per-carrier task was cancelled, so all of its checks are missing.
-        assert set(slow.missing_checks) == {"insurance", "revocations", "crashes", "out_of_service", "authority"}
+        # T-055: per-dataset budgets clamp to the shared deadline, so the checks that did
+        # answer for the slow carrier are kept and only the hanging one is missing.
+        assert slow.missing_checks == ["insurance"]
+        assert slow.datasets.revocations == "ok" and slow.datasets.authority_history == "ok"
 
     def test_bulk_status_failure_falls_back_to_per_carrier_queries(self) -> None:
         config = supp_config()
@@ -436,7 +445,7 @@ class TestCacheWriteThrough:
         counter: dict[str, int] = {}
         fmcsa, db = _fmcsa(_router(supp_config(), counter))
         first, _ = asyncio.run(fmcsa.get_carriers_batch([CLEAN, OOS, CANCELLED]))
-        assert counter == {"census": 1, "supplemental": 2 + 4 * 3}
+        assert counter == {"census": 1, "supplemental": 3 + 4 * 3}
         stored = db.get_supplemental_bulk([CLEAN, OOS, CANCELLED])
         assert set(stored) == {CLEAN, OOS, CANCELLED}
         counter.clear()
@@ -458,7 +467,7 @@ class TestCacheWriteThrough:
         fmcsa._store_record(RECORDS[CANCELLED])
         results, _ = asyncio.run(fmcsa.get_carriers_batch([CANCELLED]))
         assert counter.get("census", 0) == 0
-        assert counter["supplemental"] == 2 + 4
+        assert counter["supplemental"] == 3 + 4
         row = results[0]
         assert row.cached is True and row.screening_status == "complete"
         assert "BIPD_INSURANCE_CANCELLED" in {f.code for f in row.risk.factors}

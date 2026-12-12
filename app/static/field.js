@@ -335,7 +335,9 @@
         fetch("/api/v1/carrier/" + encodeURIComponent(dot), { headers: { Accept: "application/json" } })
           .then(function (resp) { if (!resp.ok) { throw new Error(String(resp.status)); } return resp.json(); })
           .then(function (data) { loadLive(dot, data); })
-          .catch(function () { window.location.href = "/carrier/" + encodeURIComponent(dot); })
+          // Not a live USDOT answer: /search reads the raw input, so bare digits that are an MC
+          // docket get "No USDOT n; did you mean MC-n?" instead of a dead end.
+          .catch(function () { window.location.href = "/search?q=" + encodeURIComponent(input ? input.value.trim() : dot); })
           .then(function () { if (btn) { btn.disabled = false; } });
       });
     }

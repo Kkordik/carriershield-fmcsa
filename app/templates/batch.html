@@ -8,7 +8,7 @@
   <div class="container">
     <span class="eyebrow">Batch screener</span>
     <h1>Screen 20 carriers in one run.</h1>
-    <p class="page-lead">Paste USDOT or MC numbers, or a spreadsheet. Every row is checked against census, insurance, suspensions, crashes, out-of-service orders and operating authority — export as CSV.</p>
+    <p class="page-lead">Paste USDOT or MC numbers, or a spreadsheet. Every row is checked against census, insurance, suspensions, crashes, out-of-service orders, operating authority and authority grant history inside one 20-second budget — export as CSV.</p>
   </div>
 </section>
 
@@ -76,6 +76,9 @@
           {% if batch_response.not_found %}
           <p class="muted small">Not found in FMCSA records: <span class="mono">{{ batch_response.not_found | join(", ") }}</span></p>
           {% endif %}
+          {% if batch_response.not_checked %}
+          <p class="muted small" data-not-checked>Not checked (FMCSA did not answer in time, re-run): <span class="mono">{{ batch_response.not_checked | join(", ") }}</span></p>
+          {% endif %}
           {% if batch_response.resolved_dockets %}
           <p class="muted small" data-resolved-dockets>Dockets matched: {% for label, dot in batch_response.resolved_dockets.items() %}<span class="mono">{{ label }} → {{ dot }}</span>{% if not loop.last %}, {% endif %}{% endfor %}</p>
           {% endif %}
@@ -83,7 +86,7 @@
           <p class="muted small batch-skipped" data-invalid-inputs>Skipped (no USDOT or MC number): {% for bad in batch_response.invalid %}<span class="mono code-chip">{{ bad }}</span>{% endfor %}</p>
           {% endif %}
           {% if batch_response.results %}
-          <p class="muted small" data-screening-summary data-complete="{{ batch_response.screening_complete }}" data-incomplete="{{ batch_response.screening_incomplete }}">Full screening: <span class="mono">{{ batch_response.screening_complete }}/{{ batch_response.found }}</span> rows · 6 checks each</p>
+          <p class="muted small" data-screening-summary data-complete="{{ batch_response.screening_complete }}" data-incomplete="{{ batch_response.screening_incomplete }}">Full screening: <span class="mono">{{ batch_response.screening_complete }}/{{ batch_response.found }}</span> rows · 7 checks each</p>
           {% endif %}
         </div>
         {% if batch_response.results %}
@@ -129,26 +132,33 @@
                 <span class="row-verdict" data-row-verdict><span class="badge badge-{{ item.risk.level | lower }}">{{ item.risk.level }}</span><span class="mono">{{ item.risk.score }}/100</span>{% if item.missing_checks and item.risk.level != 'INCOMPLETE' %}<span class="badge badge-incomplete">Incomplete</span>{% endif %}</span>
               </td>
               {% set op = item.operating_status %}
+              {% set unchecked = item.datasets.census == 'unavailable' %}
               <td data-csv="{{ op.label if op else item.carrier.status_label }}">
-                <span class="badge {% if op and op.code == 'ACTIVE' %}badge-active{% elif op and op.code == 'ACTIVE_UNVERIFIED' %}badge-moderate{% else %}badge-inactive{% endif %}" data-operating-status="{{ op.code if op else '' }}">
+                <span class="badge {% if op and op.code == 'ACTIVE' %}badge-active{% elif op and op.code in ('ACTIVE_UNVERIFIED', 'NOT_CHECKED') %}badge-moderate{% else %}badge-inactive{% endif %}" data-operating-status="{{ op.code if op else '' }}">
                   {{ op.label if op else item.carrier.status_label }}
                 </span>
               </td>
               <td class="mono" data-csv="{{ item.carrier.phy_state or '' }}">{{ item.carrier.phy_state or "—" }}</td>
+              {% if unchecked %}
+              <td class="mono" data-csv="">—</td>
+              <td class="mono" data-csv="">—</td>
+              <td class="mono" data-csv="Not checked">Not checked</td>
+              {% else %}
               <td class="mono" data-csv="{{ item.carrier.power_units }}/{{ item.carrier.total_drivers }}">{{ "{:,}".format(item.carrier.power_units) }} / {{ "{:,}".format(item.carrier.total_drivers) }}</td>
               <td class="mono" data-csv="{{ item.carrier.add_date or '' }}">{{ item.carrier.add_date or "—" }}</td>
               <td class="mono" data-csv="{{ item.carrier.mcs150_date or 'Missing' }}">{{ item.carrier.mcs150_date or "Missing" }}</td>
+              {% endif %}
               <td class="mono num" data-csv="{{ item.risk.score }}"><strong>{{ item.risk.score }}/100</strong></td>
               <td data-csv="{{ item.risk.level }}{% if not item.risk.complete and item.risk.level != 'INCOMPLETE' %} (floor){% endif %}">
                 <span class="badge badge-{{ item.risk.level | lower }}" data-risk-level="{{ item.risk.level }}">{{ item.risk.level }}</span>
               </td>
               {% set missing = item.missing_checks %}
-              <td class="small" data-screening="{{ item.screening_status }}" data-csv="{% if missing %}Incomplete - not checked: {{ missing | join('; ') }}{% else %}Complete (6/6){% endif %}">
+              <td class="small" data-screening="{{ item.screening_status }}" data-csv="{% if missing %}Incomplete - not checked: {{ missing | join('; ') }}{% else %}Complete (7/7){% endif %}">
                 {% if missing %}
                 <span class="badge badge-incomplete" title="Not checked: {{ missing | join(', ') }}">Incomplete</span>
-                <span class="check-missing">Not checked: {% for m in missing %}<span class="mono code-chip" data-missing-check="{{ m }}">{{ {"insurance": "insurance", "revocations": "suspensions", "crashes": "crashes", "out_of_service": "OOS orders", "authority": "authority"}.get(m, m) }}</span>{% endfor %}</span>
+                <span class="check-missing">Not checked: {% for m in missing %}<span class="mono code-chip" data-missing-check="{{ m }}">{{ {"census": "census", "insurance": "insurance", "revocations": "suspensions", "crashes": "crashes", "out_of_service": "OOS orders", "authority": "authority", "authority_history": "authority history"}.get(m, m) }}</span>{% endfor %}</span>
                 {% else %}
-                <span class="badge badge-checked">6/6 checked</span>
+                <span class="badge badge-checked">7/7 checked</span>
                 {% endif %}
               </td>
               <td class="small" data-csv="{% for f in item.risk.factors %}{{ f.code }}({{ f.points }}){% if not loop.last %}; {% endif %}{% endfor %}">
@@ -156,6 +166,8 @@
                   {% for f in item.risk.factors[:3] %}
                     <span class="mono code-chip">{{ f.code }}</span>
                   {% endfor %}
+                {% elif item.screening_status != 'complete' %}
+                  None found (incomplete)
                 {% else %}
                   Clean
                 {% endif %}

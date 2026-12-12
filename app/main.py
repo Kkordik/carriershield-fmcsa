@@ -36,6 +36,7 @@ from app.fmcsa import (
     validate_dot_number,
 )
 from app.identifiers import (
+    Identifier,
     ParsedBatch,
     extract_search_identifier,
     merge_batches,
@@ -55,6 +56,7 @@ from app.models import (
     LeadRequest,
     LeadResponse,
     SearchResponse,
+    SearchResultItem,
 )
 from app.pseo import (
     HUB_PAGE_SIZE,
@@ -349,18 +351,61 @@ def _batch_input_error(parsed: ParsedBatch) -> str | None:
     return None
 
 
+def _identifier_match_note(
+    ident: Identifier | None,
+    items: list[SearchResultItem],
+    *,
+    state: str | None,
+    usdot_elsewhere: bool,
+) -> tuple[str | None, str | None]:
+    """(did_you_mean, match_note) for an identifier search; (None, None) for names.
+
+    ``did_you_mean`` is set only for bare digits that are no USDOT number but match an MC
+    docket. ``usdot_elsewhere``: the USDOT exists but the state filter hid it, so it must not
+    be reported as missing.
+    """
+    if ident is None or not items:
+        return None, None
+    if ident.kind == "dot":
+        usdot_hit = any(i.matched_on == f"USDOT {ident.number}" for i in items)
+        docket = f"MC-{ident.number}"
+        if usdot_hit:
+            return None, (
+                f"{ident.number} is a USDOT number and also docket {docket}. "
+                "Pick the carrier you mean."
+            )
+        if usdot_elsewhere:
+            return None, (
+                f"USDOT {ident.number} is registered outside {state}. "
+                f"The result{'' if len(items) == 1 else 's'} below match{'es' if len(items) == 1 else ''} "
+                f"docket {docket}."
+            )
+        where = "the carrier below" if len(items) == 1 else "these registrations"
+        return docket, (
+            f"No USDOT {ident.number}; did you mean {docket}? It is listed on {where}."
+        )
+    if len(items) > 1:
+        return None, f"{ident.label} is listed on more than one USDOT registration."
+    return None, None
+
+
 def _batch_response(
     results: list[CarrierResponse],
     not_found: list[str],
     *,
     parsed: ParsedBatch | None = None,
     resolved: dict[str, str] | None = None,
+    not_checked: list[str] | None = None,
 ) -> BatchResponse:
     incomplete = sum(1 for r in results if r.screening_status != "complete")
+    unchecked = list(not_checked or [])
     return BatchResponse(
-        requested=len(results) + len(not_found),
-        found=len(results),
+        requested=len(results) + len(not_found) + len(unchecked),
+        # Census records that answered; a USDOT whose census did not answer is a result row
+        # (marked incomplete) but not "found".
+        found=sum(1 for r in results if r.datasets.census != "unavailable"),
         not_found=not_found,
+        not_checked=unchecked,
         results=results,
         disclaimer=RISK_DISCLAIMER,
         screening_complete=len(results) - incomplete,
@@ -503,7 +548,14 @@ def create_app(
                 dataset="data.transportation.gov/resource/az4n-8mr2.json",
                 socrata_token_configured=bool(cfg.socrata_app_token),
                 supplemental_datasets=(
-                    ["c5y8-a4uz", "wb4f-neki", "aayw-vxb3", "p2mt-9ige", "inys-ebih"]
+                    [
+                        "c5y8-a4uz",
+                        "wb4f-neki",
+                        "aayw-vxb3",
+                        "p2mt-9ige",
+                        "inys-ebih",
+                        "yu5v-wbh6",
+                    ]
                     if cfg.supplemental_enabled
                     else []
                 ),
@@ -532,12 +584,21 @@ def create_app(
         _enforce_rate_limit(request, "api_search", cfg.rate_limit_api_rpm)
         try:
             items, cached = await client.search_carriers(q, state=state, limit=limit)
+            clean_state = state.strip().upper() if state and state.strip() else None
+            did_you_mean, match_note = _identifier_match_note(
+                extract_search_identifier(q),
+                items,
+                state=clean_state,
+                usdot_elsewhere=_usdot_hidden_by_state(q, clean_state, items),
+            )
             return SearchResponse(
                 query=q.strip(),
-                state=state.strip().upper() if state and state.strip() else None,
+                state=clean_state,
                 count=len(items),
                 cached=cached,
                 results=items,
+                did_you_mean=did_you_mean,
+                match_note=match_note,
                 disclaimer=RISK_DISCLAIMER,
             )
         except FMCSAValidationError as exc:
@@ -556,8 +617,12 @@ def create_app(
         if problem:
             raise HTTPException(status_code=422, detail=problem)
         try:
-            results, not_found, resolved = await client.screen_batch(parsed.identifiers)
-            return _batch_response(results, not_found, parsed=parsed, resolved=resolved)
+            results, not_found, resolved, unchecked = await client.screen_batch(
+                parsed.identifiers
+            )
+            return _batch_response(
+                results, not_found, parsed=parsed, resolved=resolved, not_checked=unchecked
+            )
         except FMCSAValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FMCSAUpstreamError as exc:
@@ -625,6 +690,19 @@ def create_app(
             },
         )
 
+    def _usdot_hidden_by_state(
+        q: str, state: str | None, items: list[SearchResultItem]
+    ) -> bool:
+        """Bare digits whose USDOT exists (the search just cached it) but outside ``state``."""
+        ident = extract_search_identifier(q)
+        if not state or ident is None or ident.kind != "dot":
+            return False
+        if any(i.dot_number == ident.number for i in items):
+            return False
+        return database.get_cached_carrier(
+            ident.number, ttl_seconds=int(cfg.cache_ttl_hours * 3600), allow_stale=True
+        ) is not None
+
     @app.get("/search", response_class=HTMLResponse, include_in_schema=False)
     async def page_search(
         request: Request,
@@ -644,9 +722,11 @@ def create_app(
         error_message: str | None = None
         search_response: SearchResponse | None = None
         match_note: str | None = None
+        did_you_mean: str | None = None
         status_code = 200
         try:
             items, cached = await client.search_carriers(cleaned_q, state=state, limit=20)
+            clean_state = state.strip().upper() if state and state.strip() else None
             if ident is not None:
                 usdot_hit = any(i.matched_on == f"USDOT {ident.number}" for i in items)
                 # Open the carrier only when the input can mean nothing else: one docket
@@ -658,27 +738,20 @@ def create_app(
                 if not items and ident.kind == "dot":
                     # The carrier page renders the USDOT not-found page, as before.
                     return RedirectResponse(url=f"/carrier/{ident.number}", status_code=302)
-                if ident.kind == "dot" and not usdot_hit:
-                    match_note = (
-                        f"No carrier has USDOT {ident.number}. It is listed as docket "
-                        f"MC-{ident.number} on the carrier below."
-                        if len(items) == 1
-                        else f"No carrier has USDOT {ident.number}. It is listed as docket "
-                        f"MC-{ident.number} on these registrations."
-                    )
-                elif ident.kind == "dot":
-                    match_note = (
-                        f"{ident.number} is a USDOT number and also docket MC-{ident.number}. "
-                        "Pick the carrier you mean."
-                    )
-                elif len(items) > 1:
-                    match_note = f"{ident.label} is listed on more than one USDOT registration."
+                did_you_mean, match_note = _identifier_match_note(
+                    ident,
+                    items,
+                    state=clean_state,
+                    usdot_elsewhere=_usdot_hidden_by_state(cleaned_q, clean_state, items),
+                )
             search_response = SearchResponse(
                 query=cleaned_q,
-                state=state.strip().upper() if state and state.strip() else None,
+                state=clean_state,
                 count=len(items),
                 cached=cached,
                 results=items,
+                did_you_mean=did_you_mean,
+                match_note=match_note,
                 disclaimer=RISK_DISCLAIMER,
             )
         except FMCSAValidationError as exc:
@@ -765,6 +838,7 @@ def create_app(
                 "crashes": result.crashes,
                 "out_of_service": result.out_of_service,
                 "authority": result.authority,
+                "authority_history": result.authority_history,
                 "operating_status": result.operating_status,
                 "history": result.history,
                 "history_axis": _history_axis(result.history),
@@ -814,9 +888,11 @@ def create_app(
 
         if not error_message:
             try:
-                results, not_found, resolved = await client.screen_batch(parsed.identifiers)
+                results, not_found, resolved, unchecked = await client.screen_batch(
+                    parsed.identifiers
+                )
                 batch_response = _batch_response(
-                    results, not_found, parsed=parsed, resolved=resolved
+                    results, not_found, parsed=parsed, resolved=resolved, not_checked=unchecked
                 )
             except FMCSAValidationError as exc:
                 error_message = str(exc)
@@ -1192,24 +1268,28 @@ Planned (Pro waitlist; not built yet and nothing is billed):
 ## Risk Scoring Methodology (Deterministic 0-100)
 - `INACTIVE_STATUS` (+45): FMCSA `status_code != 'A'`
 - `UNSATISFACTORY_SAFETY_RATING` (+45): FMCSA `safety_rating == 'U'` (also withholds positive credits)
-- `NEW_AUTHORITY_90D` (+25) / `YOUNG_AUTHORITY_180D` (+12) / `ESTABLISHED_AUTHORITY` (-8 for active >3 years)
-- `ZERO_POWER_UNITS` (+25 on active carrier) / `DRIVER_UNIT_ANOMALY` (+15 when `total_drivers > power_units * 4`) / `LARGE_STABLE_FLEET` (-6 for active >=10 power units)
+- `NEW_AUTHORITY_90D` (+25, 90 days or less) / `YOUNG_AUTHORITY_180D` (+12, 91-179 days): scored once, on the younger of the census USDOT registration (`add_date`) and the latest first-time operating-authority grant in `yu5v-wbh6` (Active/Inactive rows, grouped by docket and authority type, only groups with a `Granted` row, each dated from its earliest row). The factor detail says which date triggered it. With no grant on file, or the grant history unavailable, `add_date` decides alone. Responses carry `carrier.authority_grant_date`, `authority_grant_age_days` and `authority_history_status` (`ok` / `no_grant_on_file` / `unavailable` / `not_queried`).
+- `ESTABLISHED_AUTHORITY` (-8, active USDOT registered >3 years by `add_date`, and no new or young grant)
+- `ZERO_POWER_UNITS` (+25 on an active motor carrier; not on broker / freight-forwarder / shipper-only registrations (census `carship` codes B, F, S, I, T only) unless `inys-ebih` shows active motor carrier authority) / `DRIVER_UNIT_ANOMALY` (+15 when `total_drivers > power_units * 4`) / `LARGE_STABLE_FLEET` (-6 for active >=10 power units)
 - `OVERDUE_MCS150` (+18 when >24 months old) / `MISSING_MCS150` (+12)
 - `FREE_WEBMAIL_DOMAIN` (+8 for personal webmail domains such as gmail.com, yahoo.com, hotmail.com, outlook.com, aol.com)
 - `ADDRESS_OR_PHONE_GAP` (+10 for PO Box, undeliverable/missing physical address, or missing phone)
 - Supplemental rules (each applies only when its dataset was fetched successfully; an unavailable dataset never adds points):
-  - Insurance `c5y8-a4uz` (for-hire carriers only): `BIPD_INSURANCE_CANCELLED` (+25, BMC-35 notice in effect with no replacement filing) / `BIPD_CANCELLATION_PENDING` (+10) / `BIPD_BELOW_FEDERAL_MINIMUM` (+20, highest BIPD limit < $300,000) / `BIPD_BELOW_750K` (+6)
+  - Insurance `c5y8-a4uz` (for-hire carriers only): `BIPD_INSURANCE_CANCELLED` (+25, BMC-35 notice in effect with no replacement filing) / `BIPD_CANCELLATION_PENDING` (+10, BMC-35 effective date still ahead, also when the notice and a filing for the same policy share a transaction date) / `BIPD_BELOW_FEDERAL_MINIMUM` (+20, highest BIPD limit < $300,000) / `BIPD_BELOW_750K` (+6)
   - Authority orders `wb4f-neki`: `INVOLUNTARY_SUSPENSION_ACTIVE` (+25, served <=12 months, in effect, no later BIPD filing) / `INVOLUNTARY_SUSPENSION_PENDING` (+15) / `INVOLUNTARY_SUSPENSION_REFILED` (+8) / `INVOLUNTARY_SUSPENSION_HISTORICAL` (+6, 12-24 months) / `VOLUNTARY_SUSPENSION_RECENT` (+5)
   - Crashes `aayw-vxb3` (24 months, per 100 power units): `FATAL_CRASH_24M` (+15, >= 1.0 fatal crashes per 100 units) / `ELEVATED_CRASH_RATE_24M` (+12, >= 25 per 100 units, min 3 crashes) / `ABOVE_AVERAGE_CRASH_RATE_24M` (+6, >= 15 per 100 units)
   - Out-of-service orders `p2mt-9ige`: `FMCSA_OUT_OF_SERVICE_ORDER` (+85, any order with no rescind date; forces `CRITICAL`, minimum score 85, and the carrier is never labelled Active) / `OOS_ORDER_RESCINDED` (0, rescinded orders shown as history)
   - Operating authority `inys-ebih` (for-hire carriers and brokers): `OPERATING_AUTHORITY_INACTIVE` (+45, every authority inactive or withdrawn) / `OPERATING_AUTHORITY_PENDING` (+45, only pending authority, not yet granted). No row means "not listed", which is not scored.
-  - Each carrier response carries `operating_status` (`OUT_OF_SERVICE`, `USDOT_INACTIVE`, `AUTHORITY_INACTIVE`, `AUTHORITY_PENDING`, `ACTIVE`, or `ACTIVE_UNVERIFIED` when the OOS check could not run). Search results include the OOS and authority check; batch rows run every supplemental check.
-- Screening completeness: each carrier and batch row carries `screening_status` (`complete` / `incomplete`), `checks_status` and `missing_checks`. If any supplemental dataset failed or timed out, a would-be `LOW` is reported as `risk.level = "INCOMPLETE"`; `MODERATE`/`HIGH`/`CRITICAL` stay as floors so confirmed findings still surface.
+  - Authority grant history `yu5v-wbh6`: dates `NEW_AUTHORITY_90D` / `YOUNG_AUTHORITY_180D` (see above); never adds points on its own.
+  - Each carrier response carries `operating_status` (`OUT_OF_SERVICE`, `USDOT_INACTIVE`, `AUTHORITY_INACTIVE`, `AUTHORITY_PENDING`, `ACTIVE`, `ACTIVE_UNVERIFIED` when the OOS check could not run, or `NOT_CHECKED` on a batch row whose census record did not answer in time). Search results include the OOS, authority and grant-history checks; batch rows run every supplemental check.
+- Batch deadline: one 20-second wall-clock budget covers the whole batch (docket and census lookups with their retries, and every supplemental check). Anything that has not answered by then is reported as not checked: the row is `INCOMPLETE` (never `LOW`), a USDOT whose census did not answer is a row with `datasets.census = "unavailable"` (never `not_found`), and an MC docket whose lookup did not answer is listed in `not_checked`.
+- Search: name matches list active USDOT registrations first, then exact names, names that start with the query as a whole word, other matches, then USDOT number. Bare digits that are no USDOT number but are an MC docket return `did_you_mean` (e.g. `MC-1347993`) and a `match_note`; the docket match is never opened automatically.
+- Screening completeness: each carrier and batch row carries `screening_status` (`complete` / `incomplete`), `checks_status` and `missing_checks`. If the census or any supplemental dataset failed or timed out, a would-be `LOW` is reported as `risk.level = "INCOMPLETE"`; `MODERATE`/`HIGH`/`CRITICAL` stay as floors so confirmed findings still surface.
   - An out-of-service order, cancelled insurance, BIPD below every federal minimum, an active involuntary suspension, or inactive / pending authority withhold positive credits.
 - Tiers: `LOW` (0-24), `MODERATE` (25-44), `HIGH` (45-69), `CRITICAL` (70-100)
 
 ## Data Source & Disclaimer
-Data is sourced from public U.S. DOT / FMCSA Socrata Open Data (`data.transportation.gov/resource/az4n-8mr2.json`, with insurance `c5y8-a4uz`, authority orders `wb4f-neki`, crashes `aayw-vxb3`, out-of-service orders `p2mt-9ige` and operating authority `inys-ebih`) and cached for 12 hours. Scores are an automated verification aid only and not legal advice or insurance verification.
+Data is sourced from public U.S. DOT / FMCSA Socrata Open Data (`data.transportation.gov/resource/az4n-8mr2.json`, with insurance `c5y8-a4uz`, authority orders `wb4f-neki`, crashes `aayw-vxb3`, out-of-service orders `p2mt-9ige`, operating authority `inys-ebih` and authority grant history `yu5v-wbh6`) and cached for 12 hours. Scores are an automated verification aid only and not legal advice or insurance verification.
 """
         return PlainTextResponse(content, media_type="text/plain; charset=utf-8")
 

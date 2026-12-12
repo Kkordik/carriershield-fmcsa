@@ -233,15 +233,26 @@ def test_protocol_errors_return_503_not_500() -> None:
         assert client.get("/api/v1/carrier/264184").status_code == 503
 
 
-def test_batch_serves_stale_cache_only_when_it_covers_every_miss() -> None:
+def test_batch_census_outage_serves_stale_cache_and_never_reports_not_found() -> None:
     client, db = _client_with_transport_error()
     _seed_stale_schneider(db)
     with client:
         ok = client.post("/api/v1/batch", json={"dot_numbers": ["264184"]})
         assert ok.status_code == 200
         assert ok.json()["results"][0]["stale"] is True
+        # T-055: an uncached USDOT whose census did not answer is a fast "not checked" row
+        # (INCOMPLETE, never LOW), not a 503 for the whole batch and never "not found".
         partial = client.post("/api/v1/batch", json={"dot_numbers": ["264184", "999"]})
-        assert partial.status_code == 503
+        assert partial.status_code == 200
+        body = partial.json()
+        assert body["not_found"] == [] and body["found"] == 1 and body["requested"] == 2
+        unchecked = body["results"][1]
+        assert unchecked["carrier"]["dot_number"] == "999"
+        assert unchecked["datasets"]["census"] == "unavailable"
+        assert unchecked["checks_status"]["census"] == "not_checked"
+        assert unchecked["operating_status"]["code"] == "NOT_CHECKED"
+        assert unchecked["risk"]["level"] == "INCOMPLETE"
+        assert "census" in unchecked["missing_checks"]
 
 
 # -- Deployment, secrets, front-end -------------------------------------------

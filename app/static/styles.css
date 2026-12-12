@@ -506,6 +506,9 @@ button.fx-btn:hover { background: rgba(236, 230, 218, .06); }
 .key-inj { background: var(--am); }
 .key-pd { background: rgba(236, 230, 218, .3); }
 .rec-note { font-size: 13px; color: var(--mu); }
+.rec-card > .rec-note { margin: 0; padding-top: 12px; border-top: 1px solid var(--line); line-height: 1.5; overflow-wrap: anywhere; }
+.did-you-mean { color: var(--tx); }
+.did-you-mean-link { display: inline-block; margin-left: 4px; color: var(--am); font-weight: 600; }
 .rec-empty { display: flex; gap: 10px; align-items: flex-start; padding: 14px; border: 1px dashed var(--line2); font-size: 13px; color: var(--mu); }
 .rec-empty strong { display: block; color: var(--tx); font-weight: 600; }
 .rec-empty span { display: block; }
@@ -733,11 +736,17 @@ button.chip[aria-pressed="true"] { color: var(--bg); background: var(--tx); bord
   .row-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: var(--mu); }
   :root { --gut: 16px; }
   body { font-size: 15px; }
-  .beta-banner-text { padding: 6px var(--gut); font-size: 11.5px; line-height: 1.4; }
-  .nav-row { height: 56px; }
+  /* Header <= 60px: an 18px one-line notice + a 40px nav row + the 1px rule. The long notice
+     parts stay in the accessibility tree (clipped, not display:none). */
+  .beta-banner-text { padding: 1px var(--gut); font-size: 11px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .beta-banner-tag { padding: 0 5px; font-size: 9.5px; line-height: 14px; vertical-align: 0; }
+  .beta-banner-long { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+  .nav-row { height: 40px; }
   .brand { letter-spacing: .14em; font-size: 12px; }
   .brand-sub { display: none; }
-  .btn-nav { min-height: 38px; padding: 0 12px; font-size: 11.5px; }
+  .btn-nav { position: relative; min-height: 30px; padding: 0 12px; font-size: 11px; }
+  /* Keeps a 40px-tall touch target on the 30px button. */
+  .btn-nav::after { content: ""; position: absolute; inset: -5px -4px; }
   .fs-copy { padding-top: 28px; }
   .fs-hero h1 { font-size: 54px; margin-top: 14px; }
   .fs-sub { font-size: 16px; margin-bottom: 14px; }
@@ -792,4 +801,9 @@ button.chip[aria-pressed="true"] { color: var(--bg); background: var(--tx); bord
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+@media (max-width: 359px) {
+  .beta-banner-text { font-size: 10px; letter-spacing: -.01em; }
+  .beta-banner-tag { padding: 0 4px; font-size: 9px; letter-spacing: .06em; }
 }

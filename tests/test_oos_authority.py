@@ -509,7 +509,7 @@ class TestCache:
         fmcsa = _client(db, SUPP, counter)
         live = asyncio.run(fmcsa.get_carrier(OOS_DOT))
         cached = asyncio.run(fmcsa.get_carrier(OOS_DOT))
-        assert counter == {"census": 1, "supplemental": 6}
+        assert counter == {"census": 1, "supplemental": 7}
         assert cached.out_of_service == live.out_of_service and cached.risk == live.risk
 
     def test_single_lookup_queries_are_bound_and_bounded(self) -> None:

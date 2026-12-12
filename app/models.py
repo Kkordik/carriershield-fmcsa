@@ -77,7 +77,16 @@ class CarrierProfile(BaseModel):
     mcs150_mileage: int | None = None
     mcs150_mileage_year: str | None = None
     add_date: str | None = None
+    # Age of the USDOT registration (add_date), not of the operating authority.
     authority_age_days: int | None = None
+    # First-grant date of the most recently granted operating authority (yu5v-wbh6).
+    # A re-grant after a suspension keeps the original date.
+    authority_grant_date: str | None = None
+    authority_grant_age_days: int | None = None
+    # no_grant_on_file / unavailable / not_queried: new-authority rules used add_date only.
+    authority_history_status: Literal["ok", "no_grant_on_file", "unavailable", "not_queried"] = (
+        "not_queried"
+    )
     hm_ind: bool = False
     safety_rating: str | None = None
     safety_rating_label: str | None = None
@@ -232,6 +241,20 @@ class AuthoritySummary(BaseModel):
     authorities: list[OperatingAuthority] = Field(default_factory=list)
 
 
+class AuthorityHistorySummary(BaseModel):
+    """When the USDOT's operating authorities were first granted (yu5v-wbh6)."""
+
+    status: DatasetStatus = "not_queried"
+    dataset: str = "yu5v-wbh6"
+    # Most recently granted authority, dated from the day it was first held. None with
+    # status "ok" means the file lists no grant for this USDOT (it covers only part of them).
+    latest_grant_date: str | None = None
+    latest_grant_authority_type: str | None = None
+    latest_grant_docket_number: str | None = None
+    # Earliest date any authority on file was held.
+    held_since: str | None = None
+
+
 class OperatingStatus(BaseModel):
     """What a broker should read as the carrier's status, combining every source.
 
@@ -246,6 +269,8 @@ class OperatingStatus(BaseModel):
         "AUTHORITY_PENDING",
         "ACTIVE",
         "ACTIVE_UNVERIFIED",
+        # Batch rows only: the census record itself did not answer in time.
+        "NOT_CHECKED",
     ]
     label: str
     tone: Literal["critical", "high", "moderate", "low", "info"]
@@ -258,8 +283,8 @@ class OperatingStatus(BaseModel):
 class SupplementalData(BaseModel):
     """Cached bundle of the supplemental datasets for one USDOT number.
 
-    ``out_of_service`` and ``authority`` were added later; cache rows written before
-    them load with ``not_queried`` defaults and are re-hydrated on the next view.
+    ``out_of_service``, ``authority`` and ``authority_history`` were added later; cache
+    rows written before them load with ``not_queried`` defaults and are re-hydrated on the next view.
     """
 
     insurance: InsuranceSummary = Field(default_factory=InsuranceSummary)
@@ -267,6 +292,7 @@ class SupplementalData(BaseModel):
     crashes: CrashSummary = Field(default_factory=CrashSummary)
     out_of_service: OutOfServiceSummary = Field(default_factory=OutOfServiceSummary)
     authority: AuthoritySummary = Field(default_factory=AuthoritySummary)
+    authority_history: AuthorityHistorySummary = Field(default_factory=AuthorityHistorySummary)
     fetched_at: float | None = None
 
 
@@ -277,6 +303,7 @@ class DatasetFetchStatus(BaseModel):
     crashes: DatasetStatus = "not_queried"
     out_of_service: DatasetStatus = "not_queried"
     authority: DatasetStatus = "not_queried"
+    authority_history: DatasetStatus = "not_queried"
 
 
 # -----------------------------------------------------------------------------
@@ -374,6 +401,7 @@ class CarrierResponse(BaseModel):
     crashes: CrashSummary = Field(default_factory=CrashSummary)
     out_of_service: OutOfServiceSummary = Field(default_factory=OutOfServiceSummary)
     authority: AuthoritySummary = Field(default_factory=AuthoritySummary)
+    authority_history: AuthorityHistorySummary = Field(default_factory=AuthorityHistorySummary)
     operating_status: OperatingStatus | None = None
     datasets: DatasetFetchStatus = Field(default_factory=DatasetFetchStatus)
     supplemental_fetched_at: str | None = None
@@ -415,6 +443,11 @@ class SearchResponse(BaseModel):
     count: int
     cached: bool = False
     results: list[SearchResultItem] = Field(default_factory=list)
+    # Bare digits that are no USDOT number but are an MC docket: the docket label
+    # ("MC-1347993"). The results are then docket matches, not the number as typed.
+    did_you_mean: str | None = None
+    # How an identifier search was read, when it could mean more than one carrier.
+    match_note: str | None = None
     disclaimer: str
 
 
@@ -441,6 +474,8 @@ class BatchResponse(BaseModel):
     requested: int
     found: int
     not_found: list[str] = Field(default_factory=list)
+    # MC / MX / FF inputs whose USDOT lookup did not answer in time. Not "not found".
+    not_checked: list[str] = Field(default_factory=list)
     results: list[CarrierResponse] = Field(default_factory=list)
     disclaimer: str
     # Rows whose every supplemental check answered vs rows marked incomplete.

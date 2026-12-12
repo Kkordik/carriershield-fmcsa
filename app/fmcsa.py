@@ -2,8 +2,8 @@
 
 Census dataset az4n-8mr2 is the primary record. Insurance (c5y8-a4uz), authority
 revocation/suspension orders (wb4f-neki), crash reports (aayw-vxb3), federal
-out-of-service orders (p2mt-9ige) and operating authority (inys-ebih) are fetched in
-parallel as best-effort enrichment: any of them failing leaves the lookup intact and is
+out-of-service orders (p2mt-9ige), operating authority (inys-ebih) and authority grant
+history (yu5v-wbh6) are fetched in parallel as best-effort enrichment: any of them failing leaves the lookup intact and is
 reported as unavailable, never as "clear".
 """
 
@@ -16,6 +16,7 @@ import logging
 import re
 import sqlite3
 import time
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -28,6 +29,7 @@ from app.history import HistoryStore, observable_state
 from app.identifiers import DOCKET_PREFIXES, MAX_DOCKET_DIGITS, Identifier, extract_search_identifier, parse_identifier
 from app.linkage import LinkageIndex
 from app.models import (
+    AuthorityHistorySummary,
     AuthoritySummary,
     CarrierHistory,
     CarrierLinkage,
@@ -50,6 +52,7 @@ from app.models import (
 from app.risk_engine import (
     apply_screening_completeness,
     evaluate_carrier_risk,
+    evaluate_without_census,
     parse_fmcsa_date,
 )
 
@@ -70,6 +73,32 @@ class FMCSAUpstreamError(RuntimeError):
 
 class SupplementalUnavailableError(RuntimeError):
     """A supplemental dataset request failed; the dataset is reported as unavailable."""
+
+
+# An upstream attempt that has less time than this left is not worth starting.
+MIN_ATTEMPT_SECONDS = 0.05
+
+
+@dataclass(frozen=True)
+class Deadline:
+    """One wall-clock budget (``time.monotonic``) shared by every upstream call of a batch."""
+
+    expires_at: float
+
+    @classmethod
+    def after(cls, seconds: float) -> "Deadline":
+        return cls(time.monotonic() + max(0.0, seconds))
+
+    def remaining(self) -> float:
+        return max(0.0, self.expires_at - time.monotonic())
+
+    def fits(self, seconds: float = 0.0) -> bool:
+        """Whether a wait of ``seconds`` still leaves room for another attempt."""
+        return self.remaining() >= seconds + MIN_ATTEMPT_SECONDS
+
+    def share(self, fraction: float) -> "Deadline":
+        """An earlier deadline: ``fraction`` of the time left from now."""
+        return Deadline.after(self.remaining() * fraction)
 
 
 # ASCII digits only: \d would also accept Unicode digits that Socrata rejects.
@@ -295,21 +324,55 @@ def build_search_params(
             params["phy_state"] = clean_state
         return params
 
+    soql_lit = escape_soql_literal(clean_q.upper())
+    active_first = "case(status_code = 'A', 0, true, 1)"
     if mode == "fulltext":
-        params = {"$q": clean_q, "$limit": str(bounded_limit)}
+        params = {"$q": clean_q, "$order": f"{active_first}, dot_number", "$limit": str(bounded_limit)}
         if clean_state:
             params["phy_state"] = clean_state
         return params
 
     # Prefix match on legal_name or dba_name using upper() + strictly escaped literal
-    soql_lit = escape_soql_literal(clean_q.upper())
     where_clause = (
         f"(starts_with(upper(legal_name), '{soql_lit}') "
         f"OR starts_with(upper(dba_name), '{soql_lit}'))"
     )
     if clean_state:
         where_clause = f"{where_clause} AND phy_state = '{clean_state}'"
-    return {"$where": where_clause, "$limit": str(bounded_limit)}
+    # Active first, then name relevance, then USDOT number (same order as the Actor). Ranked
+    # by the server so that $limit keeps the best matches; rank_search_rows applies the same
+    # order to the rows that come back.
+    names = ("upper(legal_name)", "upper(dba_name)")
+    exact = " OR ".join(f"{name} = '{soql_lit}'" for name in names)
+    whole_word = " OR ".join(
+        f"starts_with({name}, '{soql_lit}{sep}')" for name in names for sep in (" ", ",")
+    )
+    order = f"{active_first}, case({exact}, 0, {whole_word}, 1, true, 2), dot_number"
+    return {"$where": where_clause, "$order": order, "$limit": str(bounded_limit)}
+
+
+def rank_search_rows(rows: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
+    """Name-search order: active USDOT registrations first, then exact names, names where the
+    query ends on a whole word, other matches, then USDOT number (Actor ``rankSearchMatches``).
+    """
+    wanted = " ".join(query.split()).upper()
+
+    def relevance(row: dict[str, Any]) -> int:
+        best = 2
+        for raw in (row.get("legal_name"), row.get("dba_name")):
+            name = str(raw or "").strip().upper()
+            if name == wanted:
+                return 0
+            if name.startswith((f"{wanted} ", f"{wanted},")):
+                best = 1
+        return best
+
+    def key(row: dict[str, Any]) -> tuple[int, int, int]:
+        dot = _normalize_dot_text(row.get("dot_number"))
+        active = str(row.get("status_code") or "").strip().upper() == "A"
+        return (0 if active else 1, relevance(row), int(dot) if dot else 10**10)
+
+    return sorted(rows, key=key)
 
 
 def _clean_str(raw: Any) -> str | None:
@@ -459,9 +522,17 @@ OOS_ROW_LIMIT = 100
 OOS_ORDERS_KEPT = 25
 AUTHORITY_ROW_LIMIT = 50
 AUTHORITY_KEPT = 20
+AUTHORITY_HISTORY_ROW_LIMIT = 500
+# Pending and Withdrawn rows are applications, not authority held.
+AUTHORITY_HISTORY_WHERE = "op_auth_status in ('Active','Inactive')"
+AUTHORITY_HISTORY_SELECT = (
+    "usdot_number,docket_number,op_auth_type,op_auth_status,reason,status_change_date"
+)
 # Bulk (batch / search) lookups: at most 50 USDOTs per IN list.
 BULK_ROW_LIMIT = 2000
 BULK_MAX_DOTS = 50
+# Most of a batch's time budget that docket (MC/MX/FF) resolution may use before screening.
+DOCKET_BUDGET_SHARE = 0.4
 
 INS_FORM_LABELS: dict[str, str] = {
     "BMC-91": "BIPD liability insurance",
@@ -856,6 +927,50 @@ def parse_authority_rows(rows: list[dict[str, Any]], dot_number: str) -> Authori
     )
 
 
+def parse_authority_history_rows(
+    rows: list[dict[str, Any]], dot_number: str
+) -> AuthorityHistorySummary:
+    """First-grant dates from yu5v-wbh6: one row per status change of each authority.
+
+    An authority (docket number + authority type) is dated from the day it was FIRST held:
+    its earliest Active or Inactive row. Only authorities with a ``Granted`` row count. FMCSA
+    writes a new ``Granted`` row when an old authority comes back after a suspension
+    (USDOT 1004080: granted 2002, granted again 2026-11-03), so the newest ``Granted`` row
+    alone would report decades-old authorities as new. Same algorithm as the Actor's
+    ``normalizeAuthorityHistory`` (T-057).
+    """
+    first_held: dict[tuple[str, str], str] = {}
+    granted: set[tuple[str, str]] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_dot = _normalize_dot_text(row.get("usdot_number"))
+        if row_dot and row_dot != dot_number:
+            continue
+        status = str(row.get("op_auth_status") or "").strip().upper()
+        day = _format_iso_date(row.get("status_change_date"))
+        if day is None or status not in {"ACTIVE", "INACTIVE"}:
+            continue
+        key = (
+            _clean_str(row.get("docket_number")) or "",
+            _clean_str(row.get("op_auth_type")) or "Operating authority",
+        )
+        first_held[key] = min(day, first_held.get(key, day))
+        if status == "ACTIVE" and str(row.get("reason") or "").strip().upper() == "GRANTED":
+            granted.add(key)
+    summary = AuthorityHistorySummary(
+        status="ok", held_since=min(first_held.values()) if first_held else None
+    )
+    if granted:
+        # Newest first grant; docket then type only break ties, so row order never matters.
+        latest = max(first_held[key] for key in granted)
+        docket, auth_type = min(key for key in granted if first_held[key] == latest)
+        summary.latest_grant_date = latest
+        summary.latest_grant_authority_type = auth_type
+        summary.latest_grant_docket_number = docket or None
+    return summary
+
+
 def derive_operating_status(
     profile: CarrierProfile,
     oos: OutOfServiceSummary,
@@ -936,6 +1051,7 @@ SUPPLEMENTAL_NAMES: tuple[str, ...] = (
     "crashes",
     "out_of_service",
     "authority",
+    "authority_history",
 )
 SUPPLEMENTAL_DEFAULTS: dict[str, type] = {
     "insurance": InsuranceSummary,
@@ -943,10 +1059,11 @@ SUPPLEMENTAL_DEFAULTS: dict[str, type] = {
     "crashes": CrashSummary,
     "out_of_service": OutOfServiceSummary,
     "authority": AuthoritySummary,
+    "authority_history": AuthorityHistorySummary,
 }
-# OOS orders and operating authority are fetched for a whole batch in two IN-list
-# queries; the rest are per-USDOT queries.
-BULK_STATUS_NAMES: frozenset[str] = frozenset({"out_of_service", "authority"})
+# OOS orders, operating authority and its grant history are fetched for a whole batch in
+# three IN-list queries; the rest are per-USDOT queries.
+BULK_STATUS_NAMES: tuple[str, ...] = ("out_of_service", "authority", "authority_history")
 
 
 def merge_supplemental(
@@ -975,6 +1092,21 @@ def load_supplemental(raw: dict[str, Any] | None) -> SupplementalData | None:
         return None
 
 
+def _with_grant_dates(
+    profile: CarrierProfile, history: AuthorityHistorySummary, today: date
+) -> CarrierProfile:
+    granted = parse_fmcsa_date(history.latest_grant_date) if history.status == "ok" else None
+    return profile.model_copy(
+        update={
+            "authority_grant_date": granted.isoformat() if granted else None,
+            "authority_grant_age_days": max(0, (today - granted).days) if granted else None,
+            "authority_history_status": (
+                history.status if granted or history.status != "ok" else "no_grant_on_file"
+            ),
+        }
+    )
+
+
 def build_carrier_response(
     raw: dict[str, Any],
     *,
@@ -988,6 +1120,7 @@ def build_carrier_response(
 ) -> CarrierResponse:
     profile = normalize_carrier(raw)
     supp = supplemental or SupplementalData()
+    profile = _with_grant_dates(profile, supp.authority_history, as_of or date.today())
     crashes = supp.crashes
     if crashes.status == "ok":
         crashes = crashes.model_copy(
@@ -1004,6 +1137,7 @@ def build_carrier_response(
         crashes=crashes,
         out_of_service=supp.out_of_service,
         authority=supp.authority,
+        authority_history=supp.authority_history,
         history=history,
         linkage=linkage,
         as_of=as_of,
@@ -1034,6 +1168,7 @@ def build_carrier_response(
         crashes=crashes,
         out_of_service=supp.out_of_service,
         authority=supp.authority,
+        authority_history=supp.authority_history,
         operating_status=operating,
         datasets=DatasetFetchStatus(
             insurance=supp.insurance.status,
@@ -1041,6 +1176,7 @@ def build_carrier_response(
             crashes=supp.crashes.status,
             out_of_service=supp.out_of_service.status,
             authority=supp.authority.status,
+            authority_history=supp.authority_history.status,
         ),
         supplemental_fetched_at=supp_iso,
         screening_status="complete" if risk.complete else "incomplete",
@@ -1054,6 +1190,64 @@ def build_carrier_response(
         missing_checks=list(risk.missing_checks),
         history=history or CarrierHistory(),
         linkage=linkage or CarrierLinkage(),
+    )
+
+
+def build_unchecked_census_response(
+    dot_number: str, supplemental: SupplementalData | None
+) -> CarrierResponse:
+    """Batch row for a USDOT whose census record did not answer in time.
+
+    Not a "not found" row: the record was never checked. A standing out-of-service or
+    suspension order is still reported, the verdict is never LOW, and nothing is cached.
+    """
+    supp = supplemental or SupplementalData()
+    profile = CarrierProfile(
+        dot_number=dot_number,
+        legal_name=f"USDOT {dot_number}",
+        status_label="Not checked",
+        usdot_status_label="Not checked",
+    )
+    profile = _with_grant_dates(profile, supp.authority_history, date.today())
+    statuses = {name: getattr(supp, name).status for name in SUPPLEMENTAL_NAMES}
+    risk = apply_screening_completeness(
+        evaluate_without_census(
+            insurance=supp.insurance,
+            revocations=supp.revocations,
+            out_of_service=supp.out_of_service,
+        ),
+        {"census": "unavailable", **statuses},
+    )
+    if supp.out_of_service.status == "ok" and supp.out_of_service.in_effect:
+        operating = derive_operating_status(profile, supp.out_of_service, supp.authority)
+        profile = profile.model_copy(update={"status_label": "Out of Service (federal order)"})
+    else:
+        operating = OperatingStatus(
+            code="NOT_CHECKED",
+            label="Not checked",
+            tone="moderate",
+            detail="The FMCSA census record did not answer in time. Re-run this carrier.",
+            usdot_status_label="Not checked",
+            out_of_service_checked=supp.out_of_service.status == "ok",
+            authority_checked=supp.authority.status == "ok",
+        )
+    return CarrierResponse(
+        carrier=profile,
+        risk=risk,
+        insurance=supp.insurance,
+        revocations=supp.revocations,
+        crashes=supp.crashes,
+        out_of_service=supp.out_of_service,
+        authority=supp.authority,
+        authority_history=supp.authority_history,
+        operating_status=operating,
+        datasets=DatasetFetchStatus(census="unavailable", **statuses),
+        screening_status="incomplete",
+        checks_status={
+            name: ("checked" if status == "ok" else "not_checked")
+            for name, status in {"census": "unavailable", **statuses}.items()
+        },
+        missing_checks=list(risk.missing_checks),
     )
 
 
@@ -1119,17 +1313,29 @@ class FMCSAClient:
         if not self._external_client:
             await self._client.aclose()
 
-    async def _request_socrata(self, params: dict[str, str]) -> list[dict[str, Any]]:
-        """Execute a GET request to FMCSA Socrata with retries and backoff."""
+    def _batch_deadline(self) -> Deadline:
+        """Upstream budget for one batch request, less a sliver to score and store the rows."""
+        seconds = max(0.1, self.settings.batch_supplemental_deadline_seconds)
+        return Deadline.after(seconds - min(0.5, seconds * 0.05))
+
+    async def _request_socrata(
+        self, params: dict[str, str], *, deadline: Deadline | None = None
+    ) -> list[dict[str, Any]]:
+        """Execute a GET request to FMCSA Socrata with retries and backoff.
+
+        With a ``deadline`` every attempt is clamped to the time left, and no backoff or
+        retry starts that could not finish before it.
+        """
         max_attempts = max(1, self.settings.fmcsa_max_retries)
         last_error: Exception | None = None
 
         for attempt in range(1, max_attempts + 1):
+            if deadline is not None and not deadline.fits():
+                raise FMCSAUpstreamError(
+                    "FMCSA public data service did not answer in time. Please retry shortly."
+                ) from last_error
             try:
-                response = await self._client.get(
-                    self.settings.socrata_base_url,
-                    params=params,
-                )
+                response = await self._get_census(params, deadline)
                 if response.status_code == 200:
                     payload = response.json()
                     if not isinstance(payload, list):
@@ -1141,17 +1347,18 @@ class FMCSAClient:
                     delay = min(5.0, 0.8 * (2 ** (attempt - 1)))
                     if retry_after_hdr and retry_after_hdr.isdigit():
                         delay = min(5.0, max(delay, float(retry_after_hdr)))
+                    retry = attempt < max_attempts and (deadline is None or deadline.fits(delay))
                     logger.warning(
-                        "FMCSA API returned HTTP %s (attempt %s/%s); retrying in %.1fs",
+                        "FMCSA API returned HTTP %s (attempt %s/%s); %s",
                         response.status_code,
                         attempt,
                         max_attempts,
-                        delay,
+                        f"retrying in {delay:.1f}s" if retry else "giving up",
                     )
                     last_error = FMCSAUpstreamError(
                         f"FMCSA API temporary error (HTTP {response.status_code})."
                     )
-                    if attempt < max_attempts:
+                    if retry:
                         await asyncio.sleep(delay)
                         continue
                     raise last_error
@@ -1161,7 +1368,7 @@ class FMCSAClient:
                     f"FMCSA data service returned HTTP {response.status_code}."
                 )
 
-            except httpx.HTTPError as exc:
+            except (httpx.HTTPError, TimeoutError) as exc:
                 last_error = exc
                 delay = min(5.0, 0.8 * (2 ** (attempt - 1)))
                 logger.warning(
@@ -1170,7 +1377,7 @@ class FMCSAClient:
                     max_attempts,
                     type(exc).__name__,
                 )
-                if attempt < max_attempts:
+                if attempt < max_attempts and (deadline is None or deadline.fits(delay)):
                     await asyncio.sleep(delay)
                     continue
                 raise FMCSAUpstreamError(
@@ -1180,6 +1387,19 @@ class FMCSAClient:
                 raise FMCSAUpstreamError("Invalid JSON received from FMCSA API.") from exc
 
         raise FMCSAUpstreamError("Unable to reach FMCSA public data service.") from last_error
+
+    async def _get_census(
+        self, params: dict[str, str], deadline: Deadline | None
+    ) -> httpx.Response:
+        url = self.settings.socrata_base_url
+        if deadline is None:
+            return await self._client.get(url, params=params)
+        # httpx timeouts are per connect / read, so a trickling response could outlive them:
+        # wait_for bounds the attempt as a whole.
+        left = deadline.remaining()
+        limit = min(left, self.settings.fmcsa_timeout_seconds)
+        timeout = httpx.Timeout(limit, connect=min(5.0, limit))
+        return await asyncio.wait_for(self._client.get(url, params=params, timeout=timeout), left)
 
     def _observe(
         self,
@@ -1320,6 +1540,7 @@ class FMCSAClient:
 
     async def _get_supplemental_rows(self, url: str, params: dict[str, str]) -> list[dict[str, Any]]:
         """Single bounded attempt; any non-200 (429/5xx/4xx) or bad payload => unavailable."""
+        # Batch calls are also bounded by the batch deadline, through their caller's wait_for.
         timeout = max(0.5, self.settings.supplemental_timeout_seconds)
         request_timeout = httpx.Timeout(timeout, connect=min(2.5, timeout))
         try:
@@ -1414,6 +1635,19 @@ class FMCSAClient:
         )
         return parse_authority_rows(rows, dot_number)
 
+    async def _fetch_authority_history(self, dot_number: str) -> AuthorityHistorySummary:
+        rows = await self._get_supplemental_rows(
+            self.settings.socrata_authority_history_url,
+            {
+                "usdot_number": dot_number,
+                "$select": AUTHORITY_HISTORY_SELECT,
+                "$where": AUTHORITY_HISTORY_WHERE,
+                "$order": "status_change_date DESC, docket_number, op_auth_type",
+                "$limit": str(AUTHORITY_HISTORY_ROW_LIMIT),
+            },
+        )
+        return parse_authority_history_rows(rows, dot_number)
+
     async def _fetch_bulk(
         self,
         url: str,
@@ -1432,7 +1666,10 @@ class FMCSAClient:
             "$where": f"{dot_field} in ({in_list})",
             "$limit": str(BULK_ROW_LIMIT),
         }
-        params.update(extra or {})
+        extra = dict(extra or {})
+        if "$where" in extra:
+            params["$where"] += f" AND {extra.pop('$where')}"
+        params.update(extra)
         rows = await self._get_supplemental_rows(url, params)
         if len(rows) >= BULK_ROW_LIMIT:
             raise SupplementalUnavailableError("bulk result truncated")
@@ -1443,36 +1680,49 @@ class FMCSAClient:
                 grouped[key].append(row)
         return grouped
 
-    async def fetch_status_bulk(
-        self, dots: list[str]
-    ) -> tuple[dict[str, OutOfServiceSummary], dict[str, AuthoritySummary]]:
-        """OOS orders + operating authority for many USDOTs (batch and search).
-
-        Two concurrent queries, each bounded like a supplemental request. A failure
-        leaves those USDOTs out of the map, so callers report them as unavailable.
-        """
-        if not dots or not self.settings.supplemental_enabled:
-            return {}, {}
+    def _supplemental_budget(self, deadline: Deadline | None) -> float:
+        """Seconds one supplemental dataset may take, retry included."""
         budget = max(0.5, self.settings.supplemental_timeout_seconds) + 1.0
-        oos_res, auth_res = await asyncio.gather(
-            asyncio.wait_for(
-                self._fetch_bulk(
-                    self.settings.socrata_oos_url,
-                    "dot_number",
-                    dots,
-                    {"$order": "dot_number, oos_date DESC"},
-                ),
-                budget,
+        return budget if deadline is None else min(budget, deadline.remaining())
+
+    async def fetch_status_bulk(
+        self, dots: list[str], *, deadline: Deadline | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """OOS orders, operating authority and grant history for many USDOTs (batch and search).
+
+        Three concurrent queries, each bounded like a supplemental request. Returns dataset
+        name -> USDOT -> summary; a failed query leaves its map empty, so callers report
+        those USDOTs as unavailable.
+        """
+        out: dict[str, dict[str, Any]] = {name: {} for name in BULK_STATUS_NAMES}
+        if not dots or not self.settings.supplemental_enabled:
+            return out
+        queries = {
+            "out_of_service": (
+                self.settings.socrata_oos_url,
+                "dot_number",
+                {"$order": "dot_number, oos_date DESC"},
+                parse_oos_rows,
             ),
-            asyncio.wait_for(
-                self._fetch_bulk(self.settings.socrata_authority_url, "usdot_number", dots),
-                budget,
+            "authority": (
+                self.settings.socrata_authority_url, "usdot_number", None, parse_authority_rows
+            ),
+            "authority_history": (
+                self.settings.socrata_authority_history_url,
+                "usdot_number",
+                {"$select": AUTHORITY_HISTORY_SELECT, "$where": AUTHORITY_HISTORY_WHERE},
+                parse_authority_history_rows,
+            ),
+        }
+        budget = self._supplemental_budget(deadline)
+        results = await asyncio.gather(
+            *(
+                asyncio.wait_for(self._fetch_bulk(url, field, dots, extra), budget)
+                for url, field, extra, _ in queries.values()
             ),
             return_exceptions=True,
         )
-        oos_map: dict[str, OutOfServiceSummary] = {}
-        auth_map: dict[str, AuthoritySummary] = {}
-        for name, result in (("out_of_service", oos_res), ("authority", auth_res)):
+        for (name, (_, _, _, parse)), result in zip(queries.items(), results):
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BaseException):
@@ -1482,11 +1732,9 @@ class FMCSAClient:
                     len(dots),
                     type(result).__name__,
                 )
-        if isinstance(oos_res, dict):
-            oos_map = {d: parse_oos_rows(rows, d) for d, rows in oos_res.items()}
-        if isinstance(auth_res, dict):
-            auth_map = {d: parse_authority_rows(rows, d) for d, rows in auth_res.items()}
-        return oos_map, auth_map
+                continue
+            out[name] = {dot: parse(rows, dot) for dot, rows in result.items()}
+        return out
 
     async def fetch_supplemental(
         self,
@@ -1494,6 +1742,7 @@ class FMCSAClient:
         *,
         as_of: date | None = None,
         datasets: tuple[str, ...] = SUPPLEMENTAL_NAMES,
+        deadline: Deadline | None = None,
     ) -> SupplementalData:
         """Fetch supplemental datasets concurrently. Never raises for upstream errors.
 
@@ -1504,15 +1753,22 @@ class FMCSAClient:
         if not self.settings.supplemental_enabled:
             return SupplementalData()
         today = as_of or date.today()
-        budget = max(0.5, self.settings.supplemental_timeout_seconds) + 1.0
+        budget = self._supplemental_budget(deadline)
         fetchers = {
             "insurance": lambda: self._fetch_insurance(dot_number),
             "revocations": lambda: self._fetch_revocations(dot_number),
             "crashes": lambda: self._fetch_crashes(dot_number, today),
             "out_of_service": lambda: self._fetch_out_of_service(dot_number),
             "authority": lambda: self._fetch_authority(dot_number),
+            "authority_history": lambda: self._fetch_authority_history(dot_number),
         }
         names = [name for name in SUPPLEMENTAL_NAMES if name in datasets]
+        if deadline is not None and not deadline.fits():
+            # Out of time: report the checks as not answered without starting a request.
+            return SupplementalData(
+                **{name: SUPPLEMENTAL_DEFAULTS[name](status="unavailable") for name in names},
+                fetched_at=time.time(),
+            )
         results = await asyncio.gather(
             *(asyncio.wait_for(fetchers[name](), budget) for name in names),
             return_exceptions=True,
@@ -1589,7 +1845,7 @@ class FMCSAClient:
                 source="lookup",
             )
 
-        # Census + the three supplemental datasets run concurrently.
+        # Census + the supplemental datasets run concurrently.
         supp_task: asyncio.Task[SupplementalData] = asyncio.create_task(
             self.fetch_supplemental(dot_number)
         )
@@ -1631,7 +1887,7 @@ class FMCSAClient:
     # ------------------------------------------------------------------
 
     async def resolve_dockets(
-        self, dockets: list[Identifier]
+        self, dockets: list[Identifier], *, deadline: Deadline | None = None
     ) -> tuple[dict[str, list[dict[str, Any]]], bool]:
         """Census rows for each docket label, best match first; one Socrata query for all misses.
 
@@ -1653,7 +1909,7 @@ class FMCSAClient:
                 missing.append(ident)
         if not missing:
             return out, True
-        rows = await self._request_socrata(build_docket_params(missing))
+        rows = await self._request_socrata(build_docket_params(missing), deadline=deadline)
         for ident in missing:
             ranked = rank_docket_rows(rows, ident)
             out[ident.label] = ranked
@@ -1731,17 +1987,36 @@ class FMCSAClient:
 
     async def screen_batch(
         self, identifiers: list[Identifier]
-    ) -> tuple[list[CarrierResponse], list[str], dict[str, str]]:
+    ) -> tuple[list[CarrierResponse], list[str], dict[str, str], list[str]]:
         """Batch-screen USDOT and docket identifiers (dockets resolved in one query first).
 
-        Returns (results, not found labels in input order, docket label -> USDOT).
+        The whole call shares one wall-clock budget (``batch_supplemental_deadline_seconds``).
+        Returns (results, not found labels in input order, docket label -> USDOT, docket labels
+        whose lookup did not answer).
         """
         if not identifiers or len(identifiers) > 20:
             raise FMCSAValidationError("Batch screening requires between 1 and 20 carriers.")
         dockets = [i for i in identifiers if i.kind == "docket"]
         resolved: dict[str, str] = {}
+        not_checked: list[str] = []
+        deadline = self._batch_deadline()
         if dockets:
-            matches, _ = await self.resolve_dockets(dockets)
+            try:
+                # Leave most of the budget for the screening itself.
+                matches, _ = await self.resolve_dockets(
+                    dockets, deadline=deadline.share(DOCKET_BUDGET_SHARE)
+                )
+            except FMCSAUpstreamError as exc:
+                logger.warning("Docket lookup did not answer for a batch: %s", exc)
+                matches = {}
+                for ident in dockets:
+                    known = self.db.get_cached_search(
+                        f"#DOCKET|{ident.label}", ttl_seconds=self._search_ttl_seconds
+                    )
+                    if known is not None:
+                        matches[ident.label] = known
+                    elif ident.label not in not_checked:
+                        not_checked.append(ident.label)
             for ident in dockets:
                 ranked = matches.get(ident.label) or []
                 if ranked:
@@ -1751,29 +2026,35 @@ class FMCSAClient:
             dot = ident.number if ident.kind == "dot" else resolved.get(ident.label)
             if dot and dot not in dots:
                 dots.append(dot)
-        results, missing = await self.get_carriers_batch(dots) if dots else ([], [])
+        results, missing = (
+            await self.get_carriers_batch(dots, deadline=deadline) if dots else ([], [])
+        )
         missing_set = set(missing)
         not_found: list[str] = []
         for ident in identifiers:
             dot = ident.number if ident.kind == "dot" else resolved.get(ident.label)
             if dot is None or dot in missing_set:
                 label = ident.label
-                if label not in not_found:
+                if label not in not_found and label not in not_checked:
                     not_found.append(label)
-        return results, not_found, resolved
+        return results, not_found, resolved, not_checked
 
     async def get_carriers_batch(
         self,
         raw_dots: list[str],
+        *,
+        deadline: Deadline | None = None,
     ) -> tuple[list[CarrierResponse], list[str]]:
         """Screen up to 20 carriers in order with the full supplemental suite.
 
-        Census misses are batched into one Socrata query. Every found row, cold or
-        cached, then gets insurance, revocations, crashes, OOS orders and operating
-        authority (fresh cached enrichment is reused), and the result is written back
-        to the SQLite cache. A row whose checks did not all answer is returned with
-        ``screening_status = "incomplete"`` and never with a LOW verdict.
+        Census misses are batched into one Socrata query, which runs alongside the
+        supplemental suite (insurance, revocations, crashes, OOS orders, operating authority
+        and grant history; fresh cached enrichment is reused). Both share ``deadline``.
+        Results are written back to the SQLite cache. A row whose checks did not all answer
+        is returned with ``screening_status = "incomplete"`` and never with a LOW verdict;
+        that includes a USDOT whose census record did not answer, which is not "not found".
         """
+        deadline = deadline or self._batch_deadline()
         if not raw_dots or len(raw_dots) > 20:
             raise FMCSAValidationError("Batch screening requires between 1 and 20 USDOT numbers.")
 
@@ -1795,6 +2076,7 @@ class FMCSAClient:
         entries: dict[
             str, tuple[dict[str, Any], bool, bool, float | None, SupplementalData | None]
         ] = {}
+        unchecked: set[str] = set()
         for dot, entry in cached_map.items():
             entries[dot] = (
                 entry.raw_record,
@@ -1803,40 +2085,48 @@ class FMCSAClient:
                 entry.fetched_at,
                 load_supplemental(entry.supplemental),
             )
-        if missing:
-            # All items in `missing` are strictly validated digits-only integers
-            in_list = ",".join(missing)
-            try:
-                rows = await self._request_socrata(
-                    {"$where": f"dot_number in ({in_list})", "$limit": str(len(missing))}
+        prior = self.db.get_supplemental_bulk(missing) if missing else {}
+        previous = {dot: entry[4] for dot, entry in entries.items()}
+        previous.update({dot: load_supplemental(prior.get(dot)) for dot in missing})
+        census_task = (
+            asyncio.create_task(
+                # All items in `missing` are strictly validated digits-only integers
+                self._request_socrata(
+                    {
+                        "$where": f"dot_number in ({','.join(missing)})",
+                        "$limit": str(len(missing)),
+                    },
+                    deadline=deadline,
                 )
-            except FMCSAUpstreamError:
-                # Serve stale data only if it covers every miss; otherwise an outage
-                # would be misreported as "not found".
-                for dot in missing:
-                    entry = self.db.get_cached_carrier(
-                        dot, ttl_seconds=self._ttl_seconds, allow_stale=True
-                    )
-                    if entry is None:
-                        raise
-                    entries[dot] = (
-                        entry.raw_record,
-                        True,
-                        True,
-                        entry.fetched_at,
-                        load_supplemental(entry.supplemental),
-                    )
-                rows = []
-            if rows:
-                prior = self.db.get_supplemental_bulk(missing)
-                for row in rows:
-                    dot = _normalize_dot_text(row.get("dot_number"))
-                    if dot in seen and dot not in entries:
-                        entries[dot] = (row, False, False, None, load_supplemental(prior.get(dot)))
-
-        enriched = await self._enrich_batch(
-            {dot: entry[4] for dot, entry in entries.items()}
+            )
+            if missing
+            else None
         )
+        try:
+            enriched = await self._enrich_batch(previous, deadline=deadline)
+            rows = await census_task if census_task is not None else []
+        except FMCSAUpstreamError as exc:
+            # The census did not answer: serve what is cached, and report the rest as not
+            # checked. Never as "not found", and never as a failed batch.
+            logger.warning("Census lookup did not answer for a batch: %s", exc)
+            rows = []
+            for dot in missing:
+                entry = self.db.get_cached_carrier(
+                    dot, ttl_seconds=self._ttl_seconds, allow_stale=True
+                )
+                if entry is None:
+                    unchecked.add(dot)
+                    continue
+                entries[dot] = (entry.raw_record, True, True, entry.fetched_at, previous[dot])
+        except BaseException:
+            if census_task is not None:
+                await self._discard(census_task)
+            raise
+        for row in rows:
+            dot = _normalize_dot_text(row.get("dot_number"))
+            if dot in seen and dot not in entries:
+                entries[dot] = (row, False, False, None, previous.get(dot))
+
         if self.linkage is not None:
             # Index every row before linking any, so a row's links never depend on
             # its position in the batch.
@@ -1854,6 +2144,9 @@ class FMCSAClient:
         results: list[CarrierResponse] = []
         not_found: list[str] = []
         for dot in ordered_dots:
+            if dot in unchecked:
+                results.append(build_unchecked_census_response(dot, enriched[dot][0]))
+                continue
             if dot not in entries:
                 not_found.append(dot)
                 continue
@@ -1961,16 +2254,18 @@ class FMCSAClient:
     async def _enrich_batch(
         self,
         previous: dict[str, SupplementalData | None],
+        *,
+        deadline: Deadline | None = None,
     ) -> dict[str, tuple[SupplementalData, bool]]:
         """Run the supplemental suite for every batch row; returns (data, refreshed).
 
-        * OOS orders + operating authority: two IN-list queries for the whole batch,
-          with a per-USDOT retry for any row the bulk answer did not cover.
+        * OOS orders, operating authority, grant history: three IN-list queries for the
+          whole batch, with a per-USDOT retry for any row the bulk answer did not cover.
         * Insurance, revocations, crashes: per-USDOT queries, at most
           ``batch_supplemental_concurrency`` carriers at a time.
-        * Each dataset has its own timeout, and the whole enrichment is bounded by
-          ``batch_supplemental_deadline_seconds``. Anything that did not answer is
-          ``unavailable``, which withholds LOW for that row.
+        * Each dataset has its own timeout, clamped to what is left of ``deadline``, so a
+          check that did answer is kept when a later one runs out of time. Anything that did
+          not answer is ``unavailable``, which withholds LOW for that row.
         """
         if not previous:
             return {}
@@ -1979,38 +2274,35 @@ class FMCSAClient:
 
         now = time.time()
         plan = {dot: self._datasets_to_refresh(supp, now) for dot, supp in previous.items()}
-        status_dots = [dot for dot, names in plan.items() if BULK_STATUS_NAMES & set(names)]
-        bulk_task: asyncio.Task[
-            tuple[dict[str, OutOfServiceSummary], dict[str, AuthoritySummary]]
-        ] = asyncio.create_task(self.fetch_status_bulk(status_dots))
+        status_dots = [dot for dot, names in plan.items() if set(BULK_STATUS_NAMES) & set(names)]
+        deadline = deadline or self._batch_deadline()
+        bulk_task = asyncio.create_task(self.fetch_status_bulk(status_dots, deadline=deadline))
         semaphore = asyncio.Semaphore(max(1, self.settings.batch_supplemental_concurrency))
 
         async def enrich_one(dot: str, names: tuple[str, ...]) -> SupplementalData:
             per_dot = tuple(n for n in names if n not in BULK_STATUS_NAMES)
             async with semaphore:
-                part = await self.fetch_supplemental(dot, datasets=per_dot)
+                part = await self.fetch_supplemental(dot, datasets=per_dot, deadline=deadline)
             wanted_status = [n for n in names if n in BULK_STATUS_NAMES]
             if wanted_status:
                 try:
-                    oos_map, auth_map = await asyncio.shield(bulk_task)
+                    bulk = await asyncio.shield(bulk_task)
                 except asyncio.CancelledError:
                     raise
                 except Exception:  # noqa: BLE001 - bulk failure falls back per USDOT
-                    oos_map, auth_map = {}, {}
+                    bulk = {}
                 retry: list[str] = []
-                if "out_of_service" in wanted_status:
-                    if dot in oos_map:
-                        part.out_of_service = oos_map[dot]
+                for name in wanted_status:
+                    answer = bulk.get(name, {}).get(dot)
+                    if answer is not None:
+                        setattr(part, name, answer)
                     else:
-                        retry.append("out_of_service")
-                if "authority" in wanted_status:
-                    if dot in auth_map:
-                        part.authority = auth_map[dot]
-                    else:
-                        retry.append("authority")
+                        retry.append(name)
                 if retry:
                     async with semaphore:
-                        extra = await self.fetch_supplemental(dot, datasets=tuple(retry))
+                        extra = await self.fetch_supplemental(
+                            dot, datasets=tuple(retry), deadline=deadline
+                        )
                     for name in retry:
                         setattr(part, name, getattr(extra, name))
             return part
@@ -2023,7 +2315,9 @@ class FMCSAClient:
         if tasks:
             _, pending = await asyncio.wait(
                 tasks.values(),
-                timeout=max(1.0, self.settings.batch_supplemental_deadline_seconds),
+                # Every task already stops at the deadline; the grace only lets them hand
+                # over the checks that did answer.
+                timeout=deadline.remaining() + 0.1,
             )
             if pending:
                 logger.warning(
@@ -2113,7 +2407,7 @@ class FMCSAClient:
             ttl_seconds=self._search_ttl_seconds,
         )
         if cached_rows is not None:
-            return await self._search_items(cached_rows), True
+            return await self._search_items(rank_search_rows(cached_rows, clean_q)), True
 
         params = build_search_params(clean_q, clean_state, bounded_limit, mode="prefix")
         rows = await self._request_socrata(params)
@@ -2125,6 +2419,7 @@ class FMCSAClient:
             )
             rows = await self._request_socrata(fallback_params)
 
+        rows = rank_search_rows(rows, clean_q)
         # Warm carrier cache for returned rows so clicking a search result is instant
         for row in rows:
             if row.get("dot_number"):
@@ -2140,31 +2435,30 @@ class FMCSAClient:
             dot = _normalize_dot_text(row.get("dot_number"))
             if dot and dot != "0" and dot not in dots and DOT_RE.match(dot):
                 dots.append(dot)
-        oos_map: dict[str, OutOfServiceSummary] = {}
-        auth_map: dict[str, AuthoritySummary] = {}
+        known: dict[str, dict[str, Any]] = {name: {} for name in BULK_STATUS_NAMES}
         for dot, raw_supp in self.db.get_supplemental_bulk(dots).items():
             supp = load_supplemental(raw_supp)
             if supp is None or supp.fetched_at is None:
                 continue
             if time.time() - supp.fetched_at > self._ttl_seconds:
                 continue
-            if supp.out_of_service.status == "ok":
-                oos_map[dot] = supp.out_of_service
-            if supp.authority.status == "ok":
-                auth_map[dot] = supp.authority
-        need = [d for d in dots if d not in oos_map or d not in auth_map]
+            for name in BULK_STATUS_NAMES:
+                if getattr(supp, name).status == "ok":
+                    known[name][dot] = getattr(supp, name)
+        need = [d for d in dots if any(d not in known[name] for name in BULK_STATUS_NAMES)]
         if need:
-            bulk_oos, bulk_auth = await self.fetch_status_bulk(need)
-            for dot in need:
-                if dot not in oos_map and dot in bulk_oos:
-                    oos_map[dot] = bulk_oos[dot]
-                if dot not in auth_map and dot in bulk_auth:
-                    auth_map[dot] = bulk_auth[dot]
+            for name, answers in (await self.fetch_status_bulk(need)).items():
+                known[name] = {**answers, **known[name]}
         items: list[SearchResultItem] = []
         for row in rows:
             dot = _normalize_dot_text(row.get("dot_number"))
             items.append(
-                self._row_to_search_item(row, oos=oos_map.get(dot), authority=auth_map.get(dot))
+                self._row_to_search_item(
+                    row,
+                    oos=known["out_of_service"].get(dot),
+                    authority=known["authority"].get(dot),
+                    authority_history=known["authority_history"].get(dot),
+                )
             )
         return items
 
@@ -2174,11 +2468,18 @@ class FMCSAClient:
         *,
         oos: OutOfServiceSummary | None = None,
         authority: AuthoritySummary | None = None,
+        authority_history: AuthorityHistorySummary | None = None,
     ) -> SearchResultItem:
         profile = normalize_carrier(raw)
         oos_s = oos or OutOfServiceSummary(status="unavailable")
         auth_s = authority or AuthoritySummary(status="unavailable")
-        risk = evaluate_carrier_risk(raw, out_of_service=oos_s, authority=auth_s)
+        risk = evaluate_carrier_risk(
+            raw,
+            out_of_service=oos_s,
+            authority=auth_s,
+            authority_history=authority_history
+            or AuthorityHistorySummary(status="unavailable"),
+        )
         operating = derive_operating_status(profile, oos_s, auth_s)
         status_label = (
             "Out of Service (federal order)"

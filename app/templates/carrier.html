@@ -72,7 +72,7 @@
             <a href="/api/v1/carrier/{{ carrier.dot_number }}" download="usdot-{{ carrier.dot_number }}.json" class="btn btn-solid btn-sm">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>Export JSON
             </a>
-            <a href="#watchlist" class="btn btn-secondary btn-sm">Watch carrier</a>
+            <a href="#watchlist" class="btn btn-secondary btn-sm">Watchlist (planned)</a>
             <a href="/batch" class="btn btn-secondary btn-sm">Batch check</a>
           </div>
         </div>
@@ -94,9 +94,10 @@
           <div class="kpi-value">{{ "{:,}".format(carrier.total_drivers) }}</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label">Authority added</div>
+          <div class="kpi-label">USDOT registered</div>
           <div class="kpi-value kpi-date">{{ carrier.add_date or "N/A" }}</div>
           {% if carrier.authority_age_days is not none %}<div class="kpi-sub">{{ "{:,}".format(carrier.authority_age_days) }} days</div>{% endif %}
+          <div class="kpi-sub" data-authority-grant="{{ carrier.authority_history_status }}">{% if carrier.authority_grant_date %}Authority granted <span class="mono">{{ carrier.authority_grant_date }}</span> · {{ "{:,}".format(carrier.authority_grant_age_days) }} days{% elif carrier.authority_history_status == "no_grant_on_file" %}No authority grant on file{% elif carrier.authority_history_status == "unavailable" %}Grant history unavailable{% else %}Grant history not checked{% endif %}</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">MCS-150 updated</div>
@@ -162,7 +163,7 @@
       <div class="records-head">
         <div>
           <h2 id="records-title">Orders, authority, insurance &amp; crashes</h2>
-          <p class="section-sub">Five live FMCSA datasets, scored only when they answer.</p>
+          <p class="section-sub">Six FMCSA datasets beyond the census, scored only when they answer.</p>
         </div>
         <ul class="records-legend" aria-label="Datasets">
           <li><span class="status-dot status-{{ insurance.status }}" aria-hidden="true"></span><span class="mono">c5y8-a4uz</span></li>
@@ -170,6 +171,7 @@
           <li><span class="status-dot status-{{ crashes.status }}" aria-hidden="true"></span><span class="mono">aayw-vxb3</span></li>
           <li><span class="status-dot status-{{ out_of_service.status }}" aria-hidden="true"></span><span class="mono">p2mt-9ige</span></li>
           <li><span class="status-dot status-{{ authority.status }}" aria-hidden="true"></span><span class="mono">inys-ebih</span></li>
+          <li><span class="status-dot status-{{ authority_history.status }}" aria-hidden="true"></span><span class="mono">yu5v-wbh6</span></li>
         </ul>
       </div>
 
@@ -227,6 +229,7 @@
         </article>
 
         {# ---------------- Operating authority ---------------- #}
+        {% set grant_line %}<p class="rec-note small" data-dataset="authority_history" data-status="{{ authority_history.status }}"><span class="mono">yu5v-wbh6</span> · {% if authority_history.status == "ok" and authority_history.latest_grant_date %}Latest authority first granted <span class="mono">{{ authority_history.latest_grant_date }}</span> ({{ authority_history.latest_grant_authority_type or "type not listed" }}{% if authority_history.latest_grant_docket_number %}, <span class="mono">{{ authority_history.latest_grant_docket_number }}</span>{% endif %}){% if authority_history.held_since and authority_history.held_since < authority_history.latest_grant_date %}; authority held since <span class="mono">{{ authority_history.held_since }}</span>{% endif %}.{% elif authority_history.status == "ok" %}No authority grant on file; the USDOT registration date sets authority age.{% elif authority_history.status == "unavailable" %}Grant history temporarily unavailable; the USDOT registration date sets authority age.{% else %}Grant history not checked for this record.{% endif %}</p>{% endset %}
         {% set auth_labels = {"ACTIVE": ("Active", "low"), "PENDING": ("Pending", "high"), "INACTIVE": ("Inactive", "critical"), "NONE_ON_FILE": ("Not listed", "info"), "UNKNOWN": ("Unknown", "info")} %}
         {% if authority.status != "ok" %}{% set auth_badge = ("Unavailable", "moderate") if authority.status == "unavailable" else ("Not checked", "info") %}
         {% else %}{% set auth_badge = auth_labels[authority.overall] %}{% endif %}
@@ -260,6 +263,7 @@
             </table>
           </div>
           {% endif %}
+          {{ grant_line }}
         </article>
       </div>
 
@@ -575,7 +579,8 @@
             <tr><th>Operation scope</th><td>{{ carrier.carrier_operation_label or "—" }}</td></tr>
             <tr><th>Classification</th><td>{{ carrier.classdef or "—" }}</td></tr>
             <tr><th>Entity structure</th><td>{{ carrier.business_org_desc or "—" }}</td></tr>
-            <tr><th>Authority add date</th><td class="mono">{{ carrier.add_date or "—" }}{% if carrier.authority_age_days is not none %} ({{ carrier.authority_age_days }} days){% endif %}</td></tr>
+            <tr><th>USDOT registration date</th><td class="mono">{{ carrier.add_date or "—" }}{% if carrier.authority_age_days is not none %} ({{ carrier.authority_age_days }} days){% endif %}</td></tr>
+            <tr><th>Latest authority grant</th><td>{% if carrier.authority_grant_date %}<span class="mono">{{ carrier.authority_grant_date }}</span> ({{ carrier.authority_grant_age_days }} days) · <span class="mono">yu5v-wbh6</span>{% elif carrier.authority_history_status == "no_grant_on_file" %}None on file in <span class="mono">yu5v-wbh6</span>{% elif carrier.authority_history_status == "unavailable" %}Unavailable{% else %}Not checked{% endif %}</td></tr>
             <tr><th>Company officer 1</th><td>{{ carrier.company_officer_1 or "—" }}</td></tr>
             {% if carrier.company_officer_2 %}
             <tr><th>Company officer 2</th><td>{{ carrier.company_officer_2 }}</td></tr>

@@ -352,7 +352,8 @@ def test_every_real_benchmark_input_resolves_everywhere(kind: str, raw: str, dot
             # Not a USDOT; listed (never auto-opened) as the docket's carrier.
             html = _assert_strict_page(web)
             assert f'href="/carrier/{dot}"' in html
-            assert f"No carrier has USDOT {raw}" in html
+            assert f"No USDOT {raw}; did you mean MC-{raw}?" in html
+            assert f'data-did-you-mean="MC-{raw}"' in html
         else:
             assert web.status_code == 302, (raw, web.status_code, web.text[:200])
             assert web.headers["location"] == f"/carrier/{dot}"
@@ -405,9 +406,11 @@ def test_mistyped_usdot_matching_a_docket_is_listed_not_opened() -> None:
     with client:
         web = client.get("/search", params={"q": "1347993"}, follow_redirects=False)
         html = _assert_strict_page(web)
-        assert "No carrier has USDOT 1347993" in html and 'href="/carrier/3773418"' in html
+        assert "No USDOT 1347993; did you mean MC-1347993?" in html and 'href="/carrier/3773418"' in html
         api = client.get("/api/v1/search", params={"q": "1347993"}).json()
         assert [(r["dot_number"], r["matched_on"]) for r in api["results"]] == [("3773418", "MC-1347993")]
+        assert api["did_you_mean"] == "MC-1347993"
+        assert api["match_note"].startswith("No USDOT 1347993; did you mean MC-1347993?")
         # Strict surfaces never reinterpret bare digits as a docket.
         assert client.get("/carrier/1347993").status_code == 404
         assert client.get("/api/v1/carrier/1347993").status_code == 404

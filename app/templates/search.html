@@ -36,7 +36,10 @@
       <div class="panel-head">
         <div>
           <h2>{{ search_response.count }} carrier{{ "" if search_response.count == 1 else "s" }} matching “{{ search_response.query }}”{% if search_response.state %} in {{ search_response.state }}{% endif %}</h2>
-          {% if match_note %}
+          {% if search_response.did_you_mean %}
+          {% set dym_dot = search_response.results[0].dot_number if search_response.results | length == 1 else none %}
+          <p class="section-sub did-you-mean" data-match-note data-did-you-mean="{{ search_response.did_you_mean }}">{{ match_note }} <a href="{{ '/carrier/' ~ dym_dot if dym_dot else '/search?q=' ~ (search_response.did_you_mean | urlencode) }}" class="did-you-mean-link">Open {{ search_response.did_you_mean }}{% if dym_dot %} (USDOT <span class="mono">{{ dym_dot }}</span>){% endif %} →</a></p>
+          {% elif match_note %}
           <p class="section-sub" data-match-note>{{ match_note }}</p>
           {% else %}
           <p class="section-sub">Open any USDOT for the full risk breakdown.</p>

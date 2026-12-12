@@ -1,7 +1,7 @@
 """Socrata mock for the supplemental FMCSA datasets.
 
-Covers c5y8-a4uz, wb4f-neki, aayw-vxb3, p2mt-9ige (OOS orders) and inys-ebih
-(operating authority), including the bulk ``<field> in ('1','2')`` queries used by
+Covers c5y8-a4uz, wb4f-neki, aayw-vxb3, p2mt-9ige (OOS orders), inys-ebih
+(operating authority) and yu5v-wbh6 (authority grant history), including the bulk ``<field> in ('1','2')`` queries used by
 batch screening and search.
 
 Fixtures use the exact live row shapes verified against data.transportation.gov
@@ -20,7 +20,15 @@ REVOCATIONS_ID = "wb4f-neki"
 CRASHES_ID = "aayw-vxb3"
 OOS_ID = "p2mt-9ige"
 AUTHORITY_ID = "inys-ebih"
-SUPPLEMENTAL_DATASET_IDS = (INSURANCE_ID, REVOCATIONS_ID, CRASHES_ID, OOS_ID, AUTHORITY_ID)
+AUTHORITY_HISTORY_ID = "yu5v-wbh6"
+SUPPLEMENTAL_DATASET_IDS = (
+    INSURANCE_ID, REVOCATIONS_ID, CRASHES_ID, OOS_ID, AUTHORITY_ID, AUTHORITY_HISTORY_ID
+)
+STATUS_DATASETS = {
+    OOS_ID: ("out_of_service", "dot_number"),
+    AUTHORITY_ID: ("authority", "usdot_number"),
+    AUTHORITY_HISTORY_ID: ("authority_history", "usdot_number"),
+}
 
 GROUP_FIELDS = ("fatalities", "injuries", "tow_away", "federal_recordable")
 
@@ -29,7 +37,7 @@ def supplemental_response(request: httpx.Request, config: dict[str, Any]) -> htt
     """Serve one supplemental dataset.
 
     ``config`` keys: ``insurance`` / ``revocations`` / ``crashes`` /
-    ``out_of_service`` / ``authority`` map USDOT -> rows;
+    ``out_of_service`` / ``authority`` / ``authority_history`` map USDOT -> rows;
     ``status`` maps a dataset id to an HTTP status to force (e.g. 503 / 429);
     ``raise`` lists dataset ids that should raise a transport error (timeout).
     """
@@ -42,18 +50,21 @@ def supplemental_response(request: httpx.Request, config: dict[str, Any]) -> htt
         return httpx.Response(forced, json={"message": "simulated upstream failure"})
 
     qs = parse_qs(urlparse(str(request.url)).query)
-    if dataset in (OOS_ID, AUTHORITY_ID):
-        key = "out_of_service" if dataset == OOS_ID else "authority"
-        field = "dot_number" if dataset == OOS_ID else "usdot_number"
+    if dataset in STATUS_DATASETS:
+        key, field = STATUS_DATASETS[dataset]
         table = config.get(key, {})
         where = qs.get("$where", [""])[0]
+        held = _held_only if dataset == AUTHORITY_HISTORY_ID else (lambda rows: rows)
         if where.startswith(f"{field} in ("):
-            dots = [d.strip().strip("'") for d in where[len(field) + 5 : -1].split(",")]
+            in_list = where[len(field) + 5 :].split(")", 1)[0]
+            dots = [d.strip().strip("'") for d in in_list.split(",")]
             config.setdefault("_bulk_calls", []).append((dataset, dots))
-            rows = [dict(r, **{field: d}) for d in dots for r in table.get(d, [])]
+            rows = [dict(r, **{field: d}) for d in dots for r in held(table.get(d, []))]
             return httpx.Response(200, json=rows)
         dot = qs.get(field, [""])[0]
-        return httpx.Response(200, json=[dict(r, **{field: dot}) for r in table.get(dot, [])])
+        return httpx.Response(
+            200, json=[dict(r, **{field: dot}) for r in held(table.get(dot, []))]
+        )
     if dataset == INSURANCE_ID:
         dot = qs.get("usdot_number", [""])[0]
         return httpx.Response(200, json=list(config.get("insurance", {}).get(dot, [])))
@@ -83,3 +94,8 @@ def supplemental_response(request: httpx.Request, config: dict[str, Any]) -> htt
     rows = sorted(rows, key=lambda r: str(r.get("report_date", "")), reverse=True)
     limit = int(qs.get("$limit", ["25"])[0])
     return httpx.Response(200, json=rows[:limit])
+
+
+def _held_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The ``op_auth_status in ('Active','Inactive')`` filter every yu5v-wbh6 query carries."""
+    return [r for r in rows if r.get("op_auth_status") in ("Active", "Inactive")]

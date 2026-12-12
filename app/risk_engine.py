@@ -11,6 +11,7 @@ from datetime import date
 from typing import Any
 
 from app.models import (
+    AuthorityHistorySummary,
     AuthoritySummary,
     CarrierHistory,
     CarrierLinkage,
@@ -27,7 +28,8 @@ RISK_DISCLAIMER = (
     "CarrierShield risk scores are computed deterministically from public U.S. DOT / FMCSA "
     "registration records (dataset az4n-8mr2), supplemented where available by FMCSA insurance "
     "filings (c5y8-a4uz), authority suspension orders (wb4f-neki), crash reports (aayw-vxb3), "
-    "federal out-of-service orders (p2mt-9ige) and operating-authority records (inys-ebih), "
+    "federal out-of-service orders (p2mt-9ige), operating-authority records (inys-ebih) and "
+    "authority grant history (yu5v-wbh6), "
     "as an automated verification aid only. They do not "
     "constitute legal advice, a credit rating, insurance verification, or a definitive finding of "
     "fraud or double-brokering. Always verify active operating authority, BOC-3, and Certificate of "
@@ -143,6 +145,10 @@ FATAL_RATE_FLAG = 1.0
 # commercial motor vehicles, so it alone forces CRITICAL whatever else is on file.
 OOS_ORDER_CODE = "FMCSA_OUT_OF_SERVICE_ORDER"
 OOS_MIN_SCORE = 85
+OOS_SUMMARY = (
+    "Federal out-of-service order in effect. The carrier may not operate until FMCSA "
+    "rescinds it. Do not tender freight."
+)
 CREDIT_VOIDING_CODES: frozenset[str] = frozenset(
     {
         "BIPD_INSURANCE_CANCELLED",
@@ -174,6 +180,124 @@ def _has_active_mc_docket(record: dict[str, Any]) -> bool:
     return False
 
 
+# census ``carship`` lists what the entity registered as, joined by ';': C carrier, B broker,
+# F freight forwarder, S shipper, I intermodal equipment provider, T cargo tank facility.
+# Only a carrier needs trucks.
+NON_CARRIER_ENTITY_CODES: frozenset[str] = frozenset({"B", "F", "S", "I", "T"})
+
+
+def is_motor_carrier(record: dict[str, Any], authority: AuthoritySummary | None) -> bool:
+    """Whether ZERO_POWER_UNITS applies (same predicate as the Actor, T-057 ``isMotorCarrier``).
+
+    An entity is NOT a motor carrier when its ``carship`` is filled with non-carrier codes
+    only and the authority file (inys-ebih) shows no active motor carrier authority. A blank
+    ``carship`` keeps the carrier treatment; when inys-ebih did not answer, ``carship`` alone
+    decides.
+    """
+    if authority is not None and authority.status == "ok" and authority.carrier_authority == "ACTIVE":
+        return True
+    codes = [c.strip() for c in str(record.get("carship") or "").upper().split(";")]
+    codes = [c for c in codes if c]
+    return not codes or any(c not in NON_CARRIER_ENTITY_CODES for c in codes)
+
+
+NEW_AUTHORITY_DAYS = 90
+YOUNG_AUTHORITY_DAYS = 180
+ESTABLISHED_DAYS = 1095
+
+
+def _authority_age_factors(
+    record: dict[str, Any],
+    history: AuthorityHistorySummary | None,
+    today: date,
+    *,
+    credit_eligible: bool,
+) -> list[RiskFactor]:
+    """New / young authority, or tenure credit (same rule as the Actor, T-057).
+
+    Two dates count: the USDOT registration (census ``add_date``) and the latest first-time
+    authority grant (:func:`app.fmcsa.parse_authority_history_rows`). The younger decides,
+    once: <= 90 days NEW, < 180 days YOUNG. Either also withholds the tenure credit. With no
+    grant on file, or the history unavailable, the registration date decides alone.
+    """
+    added = parse_fmcsa_date(record.get("add_date"))
+    usable = history if history is not None and history.status == "ok" else None
+    granted = parse_fmcsa_date(usable.latest_grant_date) if usable else None
+    usdot_age = max(0, (today - added).days) if added else None
+    grant_age = max(0, (today - granted).days) if granted else None
+    ages = [age for age in (usdot_age, grant_age) if age is not None]
+    if not ages:
+        return []
+    youngest = min(ages)
+
+    def describe(limit: int) -> str:
+        """``limit``: oldest age in days that still counts for the rule that fired."""
+        by_grant = grant_age is not None and grant_age <= limit
+        by_usdot = usdot_age is not None and usdot_age <= limit
+        if by_grant and by_usdot:
+            trigger = "both the authority grant and the USDOT registration date"
+        else:
+            trigger = "the authority grant date" if by_grant else "the USDOT registration date"
+        parts = [f"Triggered by {trigger}."]
+        if usable is not None and granted is not None:
+            docket = f", {usable.latest_grant_docket_number}" if usable.latest_grant_docket_number else ""
+            parts.append(
+                f"Operating authority ({usable.latest_grant_authority_type or 'type not listed'}{docket}) "
+                f"granted on {granted.isoformat()} ({grant_age} days ago)."
+            )
+            if by_grant and usable.held_since and usable.held_since < granted.isoformat():
+                held = parse_fmcsa_date(usable.held_since)
+                established = held is not None and (today - held).days >= YOUNG_AUTHORITY_DAYS
+                parts.append(
+                    f"Other operating authority on file since {usable.held_since}"
+                    + (": an established entity added a further authority." if established else ".")
+                )
+        if added is not None:
+            parts.append(f"USDOT registration added on {added.isoformat()} ({usdot_age} days ago).")
+        return " ".join(parts)
+
+    if youngest <= NEW_AUTHORITY_DAYS:
+        return [
+            RiskFactor(
+                code="NEW_AUTHORITY_90D",
+                severity="high",
+                points=25,
+                label="New Authority or USDOT Registration (90 Days or Less)",
+                detail=(
+                    f"{describe(NEW_AUTHORITY_DAYS)} The first 90 days carry the highest "
+                    "concentration of double-brokering and chameleon schemes."
+                ),
+            )
+        ]
+    if youngest < YOUNG_AUTHORITY_DAYS:
+        return [
+            RiskFactor(
+                code="YOUNG_AUTHORITY_180D",
+                severity="moderate",
+                points=12,
+                label="Young Authority or USDOT Registration (< 180 Days)",
+                detail=(
+                    f"{describe(YOUNG_AUTHORITY_DAYS - 1)} Many freight brokers require 6+ months "
+                    "of active operating history before granting credit."
+                ),
+            )
+        ]
+    if usdot_age is not None and added is not None and usdot_age > ESTABLISHED_DAYS and credit_eligible:
+        return [
+            RiskFactor(
+                code="ESTABLISHED_AUTHORITY",
+                severity="positive",
+                points=-8,
+                label="Established Operating History (> 3 Years)",
+                detail=(
+                    f"Active USDOT registered on {added.isoformat()} "
+                    f"({usdot_age // 365}+ years on file with FMCSA)."
+                ),
+            )
+        ]
+    return []
+
+
 def _coerce(value: Any, model: type) -> Any:
     if value is None:
         return None
@@ -191,8 +315,31 @@ def _usd(amount: int) -> str:
     return f"${amount:,}"
 
 
+def _policy_key(policy: str | None) -> str:
+    """Policy numbers are typed by hand ('URG-02339' vs 'URG02339'): alphanumerics only."""
+    return re.sub(r"[^0-9A-Z]", "", (policy or "").upper())
+
+
+def _replaces_cancelled_bipd(filing: InsuranceFiling, notice: InsuranceFiling) -> bool:
+    """True when BIPD ``filing`` is cover that outlives BMC-35 ``notice``.
+
+    FMCSA often processes a policy and its scheduled cancellation on the same day
+    (USDOT 4569371: both transmitted 2026-05-01, cancellation effective 2027-05-01).
+    A same-day filing on the cancelled policy that starts no later than the notice takes
+    effect is the policy being cancelled, not a replacement for it. Without a policy
+    number on both sides the dates alone decide, as in the Actor.
+    """
+    filed, cancelled = filing.transaction_date or "", notice.transaction_date or ""
+    starts, ends = filing.effective_date or "", notice.effective_date or ""
+    if filed == cancelled:
+        keys = _policy_key(filing.policy_number), _policy_key(notice.policy_number)
+        other_policy = all(keys) and keys[0] != keys[1]
+        return other_policy or bool(ends and starts > ends)
+    return filed > cancelled or bool(ends and starts >= ends)
+
+
 def unreplaced_bipd_cancellation(insurance: InsuranceSummary) -> InsuranceFiling | None:
-    """The latest BMC-35 cancellation notice with no BIPD filing on or after it."""
+    """The latest BMC-35 cancellation notice that no other BIPD filing replaces."""
     coverage = [f for f in insurance.filings if f.category == "bipd"]
     cancellations = [f for f in insurance.filings if f.category == "bipd_cancellation"]
     if not cancellations:
@@ -201,13 +348,7 @@ def unreplaced_bipd_cancellation(insurance: InsuranceSummary) -> InsuranceFiling
         cancellations,
         key=lambda f: (f.transaction_date or "", f.effective_date or ""),
     )
-    cancel_trans = latest_cancel.transaction_date or ""
-    cancel_eff = latest_cancel.effective_date or ""
-    replaced = any(
-        (f.transaction_date or "") >= cancel_trans
-        or (cancel_eff and (f.effective_date or "") >= cancel_eff)
-        for f in coverage
-    )
+    replaced = any(_replaces_cancelled_bipd(f, latest_cancel) for f in coverage)
     return None if replaced else latest_cancel
 
 
@@ -758,6 +899,7 @@ def evaluate_carrier_risk(
     crashes: CrashSummary | dict[str, Any] | None = None,
     out_of_service: OutOfServiceSummary | dict[str, Any] | None = None,
     authority: AuthoritySummary | dict[str, Any] | None = None,
+    authority_history: AuthorityHistorySummary | dict[str, Any] | None = None,
     history: CarrierHistory | dict[str, Any] | None = None,
     linkage: CarrierLinkage | dict[str, Any] | None = None,
     as_of: date | None = None,
@@ -774,6 +916,7 @@ def evaluate_carrier_risk(
     crashes_s = _coerce(crashes, CrashSummary)
     oos_s = _coerce(out_of_service, OutOfServiceSummary)
     authority_s = _coerce(authority, AuthoritySummary)
+    history_dates_s = _coerce(authority_history, AuthorityHistorySummary)
     history_s = _coerce(history, CarrierHistory)
     linkage_s = _coerce(linkage, CarrierLinkage)
     factors: list[RiskFactor] = []
@@ -822,58 +965,17 @@ def evaluate_carrier_risk(
         )
         raw_points += 45
 
-    # Rule 2: Authority age from add_date (<90d: +25, <180d: +12, >3y active: -8)
-    add_dt = parse_fmcsa_date(record.get("add_date"))
-    if add_dt is not None:
-        age_days = max(0, (today - add_dt).days)
-        if age_days < 90:
-            factors.append(
-                RiskFactor(
-                    code="NEW_AUTHORITY_90D",
-                    severity="high",
-                    points=25,
-                    label="Newly Registered Authority (< 90 Days)",
-                    detail=(
-                        f"Authority added on {add_dt.isoformat()} ({age_days} days ago). "
-                        "Authorities under 90 days old represent the highest concentration of double-brokering and chameleon schemes."
-                    ),
-                )
-            )
-            raw_points += 25
-        elif age_days < 180:
-            factors.append(
-                RiskFactor(
-                    code="YOUNG_AUTHORITY_180D",
-                    severity="moderate",
-                    points=12,
-                    label="Young Operating Authority (< 180 Days)",
-                    detail=(
-                        f"Authority added on {add_dt.isoformat()} ({age_days} days ago). "
-                        "Many freight brokers require 6+ months of active operating history before granting credit."
-                    ),
-                )
-            )
-            raw_points += 12
-        elif age_days > 1095 and credit_eligible:
-            years = age_days // 365
-            factors.append(
-                RiskFactor(
-                    code="ESTABLISHED_AUTHORITY",
-                    severity="positive",
-                    points=-8,
-                    label="Established Operating History (> 3 Years)",
-                    detail=(
-                        f"Active authority registered on {add_dt.isoformat()} ({years}+ years on file with FMCSA)."
-                    ),
-                )
-            )
-            raw_points -= 8
+    # Rule 2: new / young authority from the younger of the USDOT registration date and the
+    # latest first-time authority grant; tenure credit from the registration date.
+    factors.extend(
+        _authority_age_factors(record, history_dates_s, today, credit_eligible=credit_eligible)
+    )
 
-    # Rule 3: Fleet anomaly (0 power units while active: +25; drivers > units * 4: +15; >= 10 units active: -6)
+    # Rule 3: Fleet anomaly (active motor carrier with 0 power units: +25; drivers > units * 4: +15; >= 10 units active: -6)
     power_units = _safe_int(record.get("power_units"), 0)
     total_drivers = _safe_int(record.get("total_drivers"), 0)
 
-    if power_units == 0 and is_active:
+    if power_units == 0 and is_active and is_motor_carrier(record, authority_s):
         factors.append(
             RiskFactor(
                 code="ZERO_POWER_UNITS",
@@ -881,7 +983,7 @@ def evaluate_carrier_risk(
                 points=25,
                 label="Zero Power Units on Active Carrier",
                 detail=(
-                    "FMCSA census lists 0 power units on an active registration. "
+                    "FMCSA census lists 0 power units on an active motor carrier registration. "
                     "Active carriers with no registered equipment are a primary red flag for unauthorized re-brokering."
                 ),
             )
@@ -1066,10 +1168,7 @@ def evaluate_carrier_risk(
 
     summary = _level_summary(level)
     if any(f.code == OOS_ORDER_CODE for f in factors):
-        summary = (
-            "Federal out-of-service order in effect. The carrier may not operate until FMCSA "
-            "rescinds it. Do not tender freight."
-        )
+        summary = OOS_SUMMARY
     return RiskAssessment(
         score=score,
         level=level,
@@ -1080,12 +1179,47 @@ def evaluate_carrier_risk(
     )
 
 
+def evaluate_without_census(
+    *,
+    insurance: InsuranceSummary | None = None,
+    revocations: RevocationSummary | None = None,
+    out_of_service: OutOfServiceSummary | None = None,
+    as_of: date | None = None,
+) -> RiskAssessment:
+    """Score a USDOT whose census record did not answer (batch rows only).
+
+    Only the orders that stand on their own count: an unrescinded out-of-service order and
+    authority suspensions. Every other rule reads census fields, and a missing record is not
+    a finding. The caller must report the row as incomplete
+    (:func:`apply_screening_completeness` with ``census`` unavailable), so it is never LOW.
+    """
+    today = as_of or date.today()
+    factors: list[RiskFactor] = []
+    if out_of_service is not None and out_of_service.status == "ok":
+        factors.extend(_oos_factors(out_of_service))
+    if revocations is not None and revocations.status == "ok":
+        factors.extend(_revocation_factors(revocations, insurance, today))
+    score = min(100, sum(f.points for f in factors))
+    level = _score_to_level(score)
+    oos = any(f.code == OOS_ORDER_CODE for f in factors)
+    return RiskAssessment(
+        score=score,
+        level=level,
+        summary=OOS_SUMMARY if oos else _level_summary(level),
+        factors=factors,
+        disclaimer=RISK_DISCLAIMER,
+        score_level=level,
+    )
+
+
 CHECK_LABELS: dict[str, str] = {
+    "census": "FMCSA census record",
     "insurance": "insurance filings",
     "revocations": "suspensions / revocations",
     "crashes": "crashes",
     "out_of_service": "out-of-service orders",
     "authority": "operating authority",
+    "authority_history": "authority grant history",
 }
 INCOMPLETE_LEVEL = "INCOMPLETE"
 
@@ -1094,9 +1228,9 @@ def apply_screening_completeness(
     risk: RiskAssessment,
     statuses: dict[str, str],
 ) -> RiskAssessment:
-    """Withhold a LOW verdict unless every supplemental check answered.
+    """Withhold a LOW verdict unless every check answered.
 
-    ``statuses`` maps each supplemental dataset to its fetch status. Anything other
+    ``statuses`` maps each dataset to its fetch status. Anything other
     than "ok" (timed out, unavailable, never queried) is a missing check. A LOW score
     built without it becomes INCOMPLETE; MODERATE / HIGH / CRITICAL stay, because a
     confirmed finding (an active OOS order, cancelled insurance) must still surface
